@@ -163,3 +163,4 @@ def test_a_layout_with_spaces_serves_its_map_and_dot_dot_is_still_refused():
     assert "WIDTH=819" in api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/full%20course/data/map.ini").text
     assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/%2E%2E/map.png").status_code == 404
     assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/x..y/map.png").status_code == 404
+    assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk%0A/map.png").status_code == 404, "a name ending in a newline is no name"
