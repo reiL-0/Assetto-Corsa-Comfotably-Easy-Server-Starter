@@ -18,7 +18,7 @@ from app.content import _read_json, _tracks_dir
 
 router = APIRouter(prefix="/servers/{server_id}/acsm", tags=["acsm-compat"])
 
-_NAME = re.compile(r"^[\w.\-]+$")  # one path segment: no separators, no "..": the track/layout folders on disk
+_NAME = re.compile(r"^(?!.*\.\.)\w[\w .\-]*(?<! )$")  # one folder name: no separators, no "..", nothing hidden; spaces allowed (AC layouts: «full course»)
 
 
 @router.get("/api/live-timings/leaderboard.json")

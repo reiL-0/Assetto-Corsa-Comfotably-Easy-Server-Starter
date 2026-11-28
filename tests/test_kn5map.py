@@ -147,3 +147,19 @@ def test_a_drawing_of_an_older_upload_that_ends_late_publishes_nothing(tmp_path)
     assert kn5map.publish("race_trk", new, drawn("second")) is True
     assert kn5map.publish("race_trk", old, drawn("first")) is False, "the first drawing ends late: not published"
     assert kn5map.generated("race_trk", "", "map.png").read_bytes() == b"second"
+
+
+def test_a_layout_with_spaces_serves_its_map_and_dot_dot_is_still_refused():
+    from fastapi.testclient import TestClient
+
+    from app.content import _tracks_dir
+    from app.main import app
+    d = _tracks_dir() / "space_trk" / "full course"
+    (d / "data").mkdir(parents=True, exist_ok=True)
+    (d / "map.png").write_bytes(b"\x89PNG full course")
+    (d / "data" / "map.ini").write_text("[PARAMETERS]\nWIDTH=819\n")
+    api = TestClient(app)
+    assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/full%20course/map.png").content == b"\x89PNG full course"
+    assert "WIDTH=819" in api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/full%20course/data/map.ini").text
+    assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/%2E%2E/map.png").status_code == 404
+    assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/x..y/map.png").status_code == 404
