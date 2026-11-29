@@ -54,7 +54,7 @@ def virtual():
         time=lambda: 1000 + clock[0], monotonic=lambda: clock[0]))
     rc.neutralization_rule = Neutralization(mode="live", green_after_laps=2,
         green_clear_s=1, green_max_extra_laps=3, green_max_wait_s=60).model_dump()
-    rc.set_flag("vsc", 80)
+    rc.set_flag("vsc", 80, source="incident")
     rc.audit = Mock()
     rc._moved = {1: (0, 1), 2: (0, 1)}
     field = Mock()
@@ -83,7 +83,7 @@ def virtual():
 @pytest.mark.parametrize("flag", ["vsc", "fcy"])
 def test_virtual_announces_then_green_after_countdown(virtual, flag):
     rc, feed = virtual
-    rc.set_flag(flag, 80)
+    rc.set_flag(flag, 80, source="incident")
     feed(0, crossing=True)
     feed(1)
     assert rc.notices[-1]["text"] == f"{flag.upper()} TERMINA: verde en 5 s"
