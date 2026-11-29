@@ -76,7 +76,7 @@ def test_a_damaged_car_gets_the_disc_then_the_black_flag_then_the_disqualificati
     rc.lap_done(5, 100000, 0, 7, 1230.0, "G5")
     rc.lap_done(5, 100000, 0, 8, 1330.0, "G5")
     [o] = offences(rc)
-    assert (o["kind"], o["step"]) == ("black", "dsq") and [(r["kind"], r["seconds"]) for r in rcmod.pending_flag_dues()] == [("black", 0)], "a black flag not obeyed: disqualified"
+    assert (o["kind"], o["step"]) == ("black", "dsq") and [(r["kind"], r["seconds"]) for r in rcmod.pending_flag_dues()] == [("meatball", 10), ("black", 0)], "a black flag not obeyed: disqualified (the unrepaired disc's drive-through is written down too: never served, 10 s on the result)"
     assert not rc.penalties, "no drive-through for it"
     assert "G5" in rc.disqualified, "disqualified: out of the server, and he cannot come back to it"
     rcmod._flag_dues_pending.clear()
@@ -313,3 +313,37 @@ def test_the_red_flag_disqualifies_even_with_the_black_flag_switched_off_and_a_r
     assert rc.pit_speed(1, 95.0, 106.0, "G1") is not None, "his first offence is not forgiven by the one before"
     assert rc.pit_speed(1, 95.0, 200.0, "G9") is None, "a report about another driver than the one the ledger knows in that slot"
     rcmod._flag_dues_pending.clear()
+
+
+def test_live_drive_throughs_of_the_disc_and_the_vsc_are_written_down_and_served_the_right_way():
+    """The unrepaired disc's drive-through is served by a stop (the car came in to be repaired); a VSC / FCY one only by a pass through the pit lane without stopping, like every drive-through."""
+    rcmod._flag_dues_pending.clear(); rcmod._flag_served.clear()
+    rc = rc_with()
+    rc._dt_due(5, "meatball", 3, 10)
+    rc._dt_due(6, "neutral_dt", 3, 10)
+    assert sorted((r["kind"], r["seconds"]) for r in rcmod.pending_flag_dues()) == [("meatball", 10), ("neutral_dt", 10)]
+    assert sorted(p["car_id"] for p in rc.penalties) == [5, 6], "and the game gets the drive-through"
+    t = rc.clock.time() + 5
+    for car in (5, 6):   # both stop in the pit lane
+        rc.report_pit(car, True, now=t, kmh=0.0)
+        rc.report_pit(car, False, now=t + 30)
+    served = {k[3] for k in rcmod.pending_flag_served()}
+    assert served == {"meatball"}, "the stop to repair serves the disc's drive-through, never the VSC's"
+    rc.report_pit(6, True, now=t + 60, kmh=70.0)
+    rc.report_pit(6, False, now=t + 80)
+    assert {k[3] for k in rcmod.pending_flag_served()} == {"meatball", "neutral_dt"}, "a pass without stopping serves the VSC's"
+    rc = RaceControl(session_ref={"session_type": 1}); rc.audit_guids = {7: "G7"}; rcmod._flag_dues_pending.clear()
+    rc._dt_due(7, "neutral_dt", 3, 10)
+    assert not rcmod.pending_flag_dues() and rc.penalties, "practice: the drive-through is live only, nothing goes on a race result"
+
+
+def test_two_system_drive_throughs_on_one_car_are_one_on_the_car_and_one_pass_serves_both():
+    rcmod._flag_dues_pending.clear(); rcmod._flag_served.clear()
+    rc = rc_with()
+    rc._dt_due(5, "neutral_dt", 3, 10)
+    rc._dt_due(5, "meatball", 3, 10)
+    assert len(rc.penalties) == 1 and len(rcmod.pending_flag_dues()) == 2, "one drive-through on the car, both written down"
+    t = rc.clock.time() + 5
+    rc.report_pit(5, True, now=t, kmh=70.0)
+    rc.report_pit(5, False, now=t + 20)
+    assert {k[3] for k in rcmod.pending_flag_served()} == {"neutral_dt", "meatball"}, "one pass serves both: nothing is charged twice"

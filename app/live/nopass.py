@@ -25,6 +25,7 @@ MARGIN = 0.004        # of a lap: in front or behind by more than this, not side
 HOLD_S = 1.0          # s the new order has to last to be a pass
 BACK_HOLD = 2.0       # s behind the passed car that count as having given the place back
 SLOW_KMH = 40.0       # the passed car this slow is an obstacle: no case
+LIMP_FRAC, LIMP_S = 0.6, 2.0   # ... and so is one that has run under 60 % of the speed of the others (their median) for 2 s: a damaged car at 45-70 km/h is passed, never owed (2026-11-29, owner)
 FRESH_S = 1.5
 WINDOW_S = 30.0       # s to give the place back
 LOG_MAX = 100
@@ -38,10 +39,11 @@ class PassJudge:
         self._owe: dict[int, dict] = {}                  # passer -> {id, creditors: {car: back_since | None}, due}
         self._punished: set[tuple[int, int, int]] = set()   # (flag id, car, generation)
         self._flag = 0
+        self._limp: dict[int, float] = {}                # car -> since when it has run far under the others' speed (fresh samples only)
         self.log: deque[dict] = deque(maxlen=LOG_MAX)
 
     def reset(self) -> None:
-        self._rel.clear(); self._owe.clear(); self._punished.clear(); self.log.clear(); self._flag = 0
+        self._rel.clear(); self._owe.clear(); self._punished.clear(); self.log.clear(); self._flag = 0; self._limp.clear()
 
     def open(self) -> list[dict]:
         """The places owed now: [{id, car, creditors, left_s?}] for the director's view."""
@@ -53,10 +55,21 @@ class PassJudge:
             self._flag = flag_id
             self._rel.clear(); self._owe.clear(); self._punished.clear()
         if not active:
-            self._rel.clear(); self._owe.clear()
+            self._rel.clear(); self._owe.clear(); self._limp.clear()
             return []
         out: list[tuple] = []
         ok = {c: s for c, s in samples.items() if c not in in_pit and now - s.stamp <= FRESH_S}
+        for c in ok:   # who is limping now: far under the median of the others, for LIMP_S (a car braking for a corner is not)
+            others = sorted(v for k, v in speeds.items() if k != c and k in ok)
+            ref = others[len(others) // 2] if others else None
+            v = speeds.get(c)
+            if v is not None and ref and v < LIMP_FRAC * ref:
+                self._limp.setdefault(c, now)
+            else:
+                self._limp.pop(c, None)
+        for c in [c for c in self._limp if c not in ok]:
+            del self._limp[c]
+        obstacle = lambda c: speeds.get(c, 99.0) < SLOW_KMH or now - self._limp.get(c, now) >= LIMP_S
         for key in [k for k in self._rel if k[0] not in ok or k[1] not in ok]:
             del self._rel[key]   # a car left, pitted or went quiet: what the pair had is forgotten
         ids = sorted(ok)
@@ -84,8 +97,8 @@ class PassJudge:
                     continue
                 r[0], r[2], r[3] = sign, 0, 0.0
                 passer, passed = (a, b) if sign > 0 else (b, a)
-                if speeds.get(passed, 99.0) < SLOW_KMH:
-                    continue   # (an obstacle: it was right to pass it)
+                if obstacle(passed):
+                    continue   # (an obstacle -- stopped, or a damaged car crawling -- it was right to pass it)
                 if passer in self._owe.get(passed, {}).get("creditors", {}):
                     continue   # (the place is being given back: the creditor going by again is no new pass)
                 o = self._owe.get(passer)
@@ -104,8 +117,8 @@ class PassJudge:
                 del self._owe[passer]   # the passer left or pitted: nothing to give back (a pit lane is its own rule)
                 continue
             for cred in list(o["creditors"]):
-                if cred not in ok or speeds.get(cred, 99.0) < SLOW_KMH or ok[cred].generation != o["gens"].get(cred):
-                    del o["creditors"][cred]   # the creditor left, pitted or stopped
+                if cred not in ok or obstacle(cred) or ok[cred].generation != o["gens"].get(cred):
+                    del o["creditors"][cred]   # the creditor left, pitted, stopped or is crawling (damaged): nothing is owed to it
                     continue
                 behind = ring(ok[cred].progress - ok[passer].progress) > MARGIN   # the creditor is ahead of the passer again (however far: dropping well back is giving it back too)
                 since = o["creditors"][cred]

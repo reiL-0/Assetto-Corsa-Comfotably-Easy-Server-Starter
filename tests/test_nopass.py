@@ -116,3 +116,24 @@ def test_one_penalty_per_car_and_flag_whichever_judge_catches_him():
         rc.pass_tick(samples, {1: 100.0, 2: 120.0}, t, 1000.0 + t)
         t += 0.2
     assert [(p["car_id"], p["laps"]) for p in rc.penalties].count((2, 3)) == 1, rc.penalties
+
+
+def test_passing_a_damaged_car_crawling_far_under_the_others_is_never_owed_but_a_car_braking_for_a_moment_is():
+    """2026-11-29, owner: passing a damaged car must never be penalised. A car under 60 % of the others' speed for 2 s is an obstacle (here 55 km/h with the others at 120, well over SLOW_KMH = 40)."""
+    j = PassJudge()
+    third = lambda t: 0.8   # a third car far away, at pace: the median of the others is 120
+    sp = {1: 55.0, 2: 120.0, 3: 120.0}
+    ev = run(j, {1: lambda t: 0.5, 2: pass_at(4.0), 3: third}, 10.0, 0.0, speeds=sp)
+    assert not [e for e in ev if e[0] == "open"], ("a crawling damaged car is an obstacle", ev)
+    j, ev, t = PassJudge(), [], 0.0   # car 1 brakes to 55 km/h for one second only, just as car 2 goes by
+    pos = {1: lambda t: 0.5, 2: pass_at(3.0), 3: third}
+    while t < 10.0:
+        v1 = 55.0 if 3.0 <= t < 4.0 else 120.0
+        ev += j.step(t, 1, True, {c: Sample(f(t), 1, 0, t, 0.0) for c, f in pos.items()}, {1: v1, 2: 120.0, 3: 120.0}, set())
+        t += 0.2
+    assert [e for e in ev if e[0] == "open"], ("slow for less than 2 s (a brake, a corner): the pass still counts", ev)
+    j = PassJudge()
+    run(j, {1: lambda t: 0.5, 2: pass_at(3.0), 3: third}, 6.0, 0.0)   # passed at pace: owed
+    assert [o["car"] for o in j.open()] == [2]
+    ev = run(j, {1: lambda t: 0.5, 2: lambda t: 0.51, 3: third}, 4.0, 6.0, speeds=sp)   # the creditor then slows to a crawl (damaged): nothing owed to it
+    assert ("cleared", 2) in ev and not [e for e in ev if e[0] == "due"], ev
