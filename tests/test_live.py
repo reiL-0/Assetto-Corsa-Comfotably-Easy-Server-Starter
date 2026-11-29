@@ -31,7 +31,7 @@ def _board():
 def test_leaderboard_has_what_the_site_reads():
     b = _board()
     b.apply({"type": "car_update", "car_id": 0, "pos": [1.0, 2.0, 3.0], "velocity": [10.0, 0.0, 0.0],
-             "gear": 3, "rpm": 5000, "spline_pos": 0.5})
+             "gear": 3, "rpm": 5000, "spline_pos": 0.5}, now=101.25)
     b.apply({"type": "lap_completed", "car_id": 0, "laptime_ms": 91000, "cuts": 0, "grip_level": 1.0,
              "leaderboard": [{"car_id": 0, "laptime_ms": 91000, "laps": 1, "has_completed": False},
                              {"car_id": 1, "laptime_ms": 4294967295, "laps": 0, "has_completed": False}]})
@@ -44,6 +44,8 @@ def test_leaderboard_has_what_the_site_reads():
     assert car["BestLap"] == 91000 * 1_000_000 and car["LastLap"] == 91000 * 1_000_000 and car["NumLaps"] == 1
     assert car["TopSpeedBestLap"] == 36  # 10 m/s
     assert ana["LastPos"] == {"X": 1.0, "Y": 2.0, "Z": 3.0} and ana["NormalisedSplinePos"] == 0.5
+    assert ana["LastPosAt"] == 101.25, "when that position came in (the live map times it by this, not by when the board was read)"
+    assert "LastPosAt" not in beto, "no position yet: no time either"
     assert beto["Cars"]["bmw_m3_e30"]["BestLap"] == 0  # the server's "no lap yet" sentinel is not a time
 
 

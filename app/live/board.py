@@ -38,6 +38,7 @@ class Driver:
     last_splits: list[int] | None = None  # the sectors of the lap just completed (None: none worked out for it): the track record keeps the ones of ITS lap, not of the session's best
     best_sectors: list[int] = field(default_factory=list)  # [s1, s2, s3]: the quickest of each sector over the valid laps (not all from one lap); their sum is the potential lap
     pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    pos_at: float | None = None   # epoch s when `pos` came in (CAR_UPDATE): the live map times each position by it, not by when the board was read
     spline: float = 0.0
     last_cuts: int = 0      # cuts of the last completed lap (the live page strikes it through)
     hits: int = 0           # contacts this session, with a car or the wall
@@ -256,7 +257,7 @@ class LiveBoard:
             cid = e["car_id"]
             d = self._by_car(cid)
             if d:
-                d.pos, d.spline = tuple(e["pos"]), e["spline_pos"]
+                d.pos, d.spline, d.pos_at = tuple(e["pos"]), e["spline_pos"], now
                 d.speed_kmh = math.hypot(*e["velocity"]) * 3.6
                 d.top_kmh = max(d.top_kmh, d.speed_kmh)  # ponytail: top speed of the session, ACSM gives it for the best lap
                 if self.session.get("session_type") == RACE:
@@ -383,6 +384,7 @@ class LiveBoard:
                 }
             },
             "LastPos": {"X": d.pos[0], "Y": d.pos[1], "Z": d.pos[2]},
+            **({"LastPosAt": round(d.pos_at, 3)} if d.pos_at else {}),   # (ours, not ACSM's: when that position came in)
             "NormalisedSplinePos": d.spline,
             "SteerAngle": 0, "DRSActive": False, "BlueFlag": False,
             # (ours, not ACSM's: the live page) contacts this session, cuts of the last lap, speed now
