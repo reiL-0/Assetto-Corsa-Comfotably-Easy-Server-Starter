@@ -62,6 +62,7 @@ COLLISION_WITH_ENV = 11
 
 SESSION_LAPS_MAX = 20000   # laps kept per session: 30 cars x 600 laps; a longer session simply stops adding (the result the manager would write is for a race, never this long)
 TRAIL = 50  # position samples kept per car (~10 s at the 5 Hz asked for)
+ANCHOR_KMH, ANCHOR_SAME_M, ANCHOR_MAX = 2.0, 3.0, 128   # a joining car standing under 2 km/h is in its box; boxes 3 m apart are the same one; at most 128 per track
 SWEEP_S = 10  # s between the questions "who is in this slot?" to the cars we think are connected (see `sweep`)
 POS_INTERVAL_MS = 200  # car positions to ask the server for (5 Hz is plenty for a map)
 
@@ -364,6 +365,9 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.events: deque[dict] = deque(maxlen=max_events)
         self.n_events = 0  # total ever appended; the deque forgets old ones, /live needs a cursor
         self.cars: dict[int, dict] = {}
+        self.pit_anchors: list[tuple[float, float, float]] = []   # where cars stood when they appeared (joined): their pit boxes, for this track (a car standing there later is in the pits, not stopped on the track)
+        self._anchor_track: tuple | None = None
+        self._anchor_pending: dict[int, float] = {}   # car -> when it joined, for the cars whose first standing position is not known yet
         self.trail: dict[int, deque] = {}  # car_id -> last TRAIL (time, pos, velocity) samples: a contact is reported 1.5-2.5 s late, app/stewards looks back in here
         self.telemetry: dict[int, dict] = {}  # car_id -> in-game app sample (own car, ~8 Hz)
         self.session: dict = {}
@@ -419,6 +423,23 @@ class ACSPClient(asyncio.DatagramProtocol):
         except RuntimeError:   # no loop (a test feeding events by hand)
             trackshape.submit(*args)
 
+    def _learn_anchor(self, event: dict) -> None:
+        """The first packet of a car that joined: standing still, it is in its pit box. Not while a race waits for its lights (a car may stand on the grid then)."""
+        v, p = event.get("velocity") or (), event.get("pos") or ()
+        if len(v) < 3 or len(p) < 3:
+            return
+        joined = self._anchor_pending.pop(event["car_id"])
+        if (self.session or {}).get("session_type") == 3 and joined < self.session_t0 + 5:
+            return   # (a car that joined a race before its lights may be standing on its grid slot: only a later joiner, who appears in its box, teaches one)
+        if math.hypot(v[0], v[2]) * 3.6 >= ANCHOR_KMH:
+            return
+        if len(self.pit_anchors) < ANCHOR_MAX and not self.in_box(p, ANCHOR_SAME_M):
+            self.pit_anchors.append((p[0], p[1], p[2]))
+
+    def in_box(self, pos, radius: float) -> bool:
+        """Is this position within `radius` metres of a pit box seen this track?"""
+        return bool(pos) and len(pos) >= 3 and radius > 0 and any(math.dist(pos[:3], a) <= radius for a in self.pit_anchors)
+
     def _apply(self, event: dict) -> None:
         t = event["type"]
         if t == "car_info" and not event["is_connected"] and (old := self.cars.get(event["car_id"])) and self._asked.pop(event["car_id"], None) == old.get("driver_guid"):
@@ -445,6 +466,10 @@ class ACSPClient(asyncio.DatagramProtocol):
                         self.info_at, self.info_elapsed_ms = time.time(), event.get("elapsed_ms") or 0
                 else:
                     self.session = event
+                    for car in self.cars.values():   # (the speed and place of the session that ended are not this one's: a restarted race must not see its grid as cars that were racing)
+                        car.pop("velocity", None); car.pop("pos", None)
+                    if (key := (event.get("track"), event.get("track_config"))) != self._anchor_track:
+                        self._anchor_track, self.pit_anchors = key, []
                     self.run_release = {}   # single-run qualifying: the release times of this session (app/singlerunlive.py)
                     self.session_t0 = time.time() - (event.get("elapsed_ms") or 0) / 1000
                     self.field.clear()
@@ -536,6 +561,7 @@ class ACSPClient(asyncio.DatagramProtocol):
             knockoutlive.on_connection(self, str(event.get("driver_guid") or ""), str(event.get("driver_name") or ""))
             self.field.drop(event["car_id"]); self.length.estimator.forget(event["car_id"]); self.tracer.drop(event["car_id"])   # (the slot may be a new driver: they start from their own position)
             self.cars[event["car_id"]] = event
+            self._anchor_pending[event["car_id"]] = time.time()
             from app import bans   # (late, like timeline above)
             from app.live.racecontrol import state_of
             if bans.is_banned(event["driver_guid"]):
@@ -548,6 +574,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self._kick_qualy_banned([event])
         elif t == "connection_closed":
             self.cars.pop(event["car_id"], None)
+            self._anchor_pending.pop(event["car_id"], None)
             from app.live.racecontrol import state_of
             if (rc := state_of(self.server_id, True, self.session)):
                 rc.drop_red(event["car_id"])
@@ -575,6 +602,8 @@ class ACSPClient(asyncio.DatagramProtocol):
                 rc.contact(time.time(), event["car_id"], event["other_car_id"], event["speed"])
         elif t == "car_update":
             self.cars.setdefault(event["car_id"], {}).update(event)
+            if event["car_id"] in self._anchor_pending:
+                self._learn_anchor(event)
             d = self.board._by_car(event["car_id"])
             cid, mono = event["car_id"], time.monotonic()
             self.field.update(cid, event["spline_pos"], d.laps if d else None, mono)

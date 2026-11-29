@@ -56,6 +56,7 @@ def virtual():
         green_clear_s=1, green_max_extra_laps=3, green_max_wait_s=60).model_dump()
     rc.set_flag("vsc", 80)
     rc.audit = Mock()
+    rc._moved = {1: (0, 1), 2: (0, 1)}
     field = Mock()
 
     def feed(t, lap=5, crossing=False, speed=80, missing=None, contact=False):
@@ -63,7 +64,7 @@ def virtual():
         samples = {1: Sample(lap + .1, 1, 0, t, 0, lap), 2: Sample(lap - .1, 1, 0, t, 0, lap - 1)}
         speeds = {1: 80, 2: speed}
         if missing == "sample":
-            samples.pop(2)
+            samples[2] = samples[2]._replace(stamp=t - 10)
             speeds.pop(2)
         if missing == "speed":
             speeds.pop(2)
@@ -80,39 +81,65 @@ def virtual():
 
 
 @pytest.mark.parametrize("flag", ["vsc", "fcy"])
-def test_virtual_two_one_then_green_on_distinct_crossings(virtual, flag):
+def test_virtual_announces_then_green_after_countdown(virtual, flag):
     rc, feed = virtual
     rc.set_flag(flag, 80)
     feed(0, crossing=True)
     feed(1)
-    assert feed(2, lap=6, crossing=True) is None
-    assert "DOS" in rc.notices[-1]["text"]
-    feed(3, lap=6)
-    assert feed(4, lap=7, crossing=True) is None
-    assert "UNA" in rc.notices[-1]["text"]
-    # Duplicate lap packet cannot advance the countdown.
-    assert feed(4.1, lap=7, crossing=True) is None
-    feed(5, lap=7)
-    assert feed(6, lap=8, crossing=True) == []
-    assert rc.flag == "green"
-    assert [c.kwargs["verdict"] for c in rc.audit.call_args_list if c.args == ("auto_green_notice",)] == ["two", "one"]
+    assert rc.notices[-1]["text"] == f"{flag.upper()} TERMINA: verde en 5 s"
+    assert rc._green_go_at == 6
+    for t in range(2, 6):
+        assert feed(t, crossing=True) is None
+        assert not rc.take_green()
+    feed(6)
+    assert rc.take_green() and rc.flag == "green"
+    assert [c.kwargs["verdict"] for c in rc.audit.call_args_list if c.args == ("auto_green_notice",)] == ["ending"]
 
 
 @pytest.mark.parametrize("hazard", ["stopped", "slow", "contact", "sample", "speed", "stale"])
-def test_green_rechecks_after_one_to_go(virtual, hazard):
+def test_green_rechecks_after_announcement(virtual, hazard):
     rc, feed = virtual
-    for t in range(5):
-        feed(t, lap=5 + t // 2, crossing=t % 2 == 0)
-    assert "UNA" in rc.notices[-1]["text"]
+    feed(0)
+    feed(1)
+    assert "TERMINA" in rc.notices[-1]["text"]
     kwargs = {"speed": 0 if hazard == "stopped" else 20} if hazard in ("stopped", "slow") else (
         {"contact": True} if hazard == "contact" else {"missing": hazard})
-    assert feed(5, lap=7, **kwargs) is None
-    assert feed(6, lap=8, crossing=True, **kwargs) is None
-    assert rc.flag == "vsc"
+    feed(2, **kwargs)
+    feed(3, **kwargs)
+    assert not rc.take_green() and rc.flag == "vsc"
     held = [c.kwargs for c in rc.audit.call_args_list if c.args == ("green_held",)]
     assert held[-1]["reason"] == "track_not_clear"
+    assert rc._green_go_at is None
     if hazard == "contact":
-        assert held[-1]["involved"] == [1, 2]
+        assert held[-1]["stopped"] == []
+
+
+def test_cancelled_countdown_restarts_only_after_clear_interval(virtual):
+    rc, feed = virtual
+    feed(0)
+    feed(1)
+    feed(2, speed=0)
+    assert rc._green_go_at is None and not rc.notices
+    feed(3)
+    feed(4)
+    assert rc._green_go_at == 9
+    for t in range(5, 9):
+        feed(t)
+        assert not rc.take_green()
+    feed(9)
+    assert rc.take_green() and rc.flag == "green"
+
+
+def test_kill_switch_cancels_announced_green(virtual):
+    rc, feed = virtual
+    feed(0)
+    feed(1)
+    assert rc._green_go_at == 6
+    rc.auto_off.add("neutralization")
+    for t in range(2, 9):
+        feed(t)
+        assert not rc.take_green()
+    assert rc.flag == "vsc" and rc._green_go_at is None
 
 
 @pytest.mark.parametrize("missing", ["sample", "speed", "stale"])
@@ -137,13 +164,13 @@ def test_time_limit_without_leader_crossings_hands_off_once(virtual, mode):
     assert rc.flag == "vsc"
 
 
-def test_shadow_records_two_one_green_without_emitting(virtual):
+def test_shadow_records_ending_and_green_without_emitting(virtual):
     rc, feed = virtual
     rc.neutralization_rule["mode"] = "shadow"
     for t in range(9):
         feed(t, lap=5 + t // 2, crossing=t % 2 == 0)
     assert rc.flag == "vsc" and not rc.notices
-    assert [d["op"] for d in rc.autoflags.log] == ["two", "one", "green"]
+    assert [d["op"] for d in rc.autoflags.log] == ["ending", "green"]
     assert all(not c.kwargs["executed"] for c in rc.audit.call_args_list if c.args == ("auto_green_notice",))
 
 
@@ -222,9 +249,9 @@ def test_adapter_includes_connected_car_with_no_sample_or_velocity(virtual, monk
         monkeypatch.setattr(adapter.time, "time", lambda t=t: 1000 + t)
         monkeypatch.setattr(adapter.time, "monotonic", lambda t=t: t)
         adapter.auto_green(42, rc, 1)
-    assert rc.flag == "vsc" and not rc.notices
+    assert rc.flag == "vsc" and "TERMINA" in rc.notices[-1]["text"]
     assert rc._green_connected == {1, 2, 3}
-    assert rc._green_clear_since is None
+    assert rc._green_clear_since is not None
 
 
 def test_spin_missing_telemetry_and_resume_threshold_do_not_clear():
@@ -260,5 +287,5 @@ def test_shadow_green_does_not_warn_after_its_simulated_finish(virtual):
     rc.neutralization_rule["mode"] = "shadow"
     for t in range(65):
         feed(t, lap=5 + t // 2, crossing=t % 2 == 0)
-    assert [d["op"] for d in rc.autoflags.log] == ["two", "one", "green"]
+    assert [d["op"] for d in rc.autoflags.log] == ["ending", "green"]
     assert not rc._green_warned

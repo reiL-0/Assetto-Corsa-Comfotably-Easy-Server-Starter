@@ -237,6 +237,10 @@ class RaceControl:
         self.autoflags = AutoFlags()            # blue flag and danger warning, SHADOW only (app/live/autoflags.py): decided and written down, shown to nobody; a new session starts a new one
         self.neutralization_rule = {"mode": "off"}
         self.neutralization_watch = NeutralizationWatch()
+        self.race_t0: float | None = None   # wall clock of acServer's own start of this race (the lights), from its session clock (the monitor sets it every look); None = no clock wired (a bare state: armed)
+        self.boxed: set[int] = set()   # cars standing in a pit box seen on this track (the manager's own reading, app/live/acsp.py in_box): in the pits whatever the hub says
+        self.track_len: float | None = None
+        self._moved: dict[int, tuple] = {}   # car -> its (generation, epoch) when it was last seen racing since the start: a car that never did (the grid, the garage, a spectator, a car back in its box by Escape) is no stopped car
         self._spins = {}  # session-owned local decisions; no local flag is emitted
         self._neutralization_flag = False
         self._neutralization_sc = False
@@ -320,6 +324,8 @@ class RaceControl:
         self._green_stage = None
         self._green_started = self.clock.monotonic()
         self._green_speeds, self._green_connected = {}, set()
+        self._green_due = False
+        self._green_go_at = None   # monotonic: the green of this VSC / FCY was announced and comes at this instant if the track is still clear
         self._limits_counted: dict[int, float] = {}  # monotonic; session-owned, at most 256 slots, under _lock
         self._pit_lap: set[int] = set()  # pit observed during the current lap; protected by _lock
         self._pit_seen: dict[int, float] = {}  # car id -> when the hub last said it is in the pit lane
@@ -698,7 +704,7 @@ class RaceControl:
             if self._neutralization_sc and ("neutralization" in self.auto_off or self.neutralization_rule.get("mode") != "live"):
                 return None
             if self.flag in SLOWING and not self.pace_out:
-                return self._neutralization_green(car, field)
+                return None   # (the green of a VSC / FCY is timed: neutralization_clear_tick / take_green)
             if not (self.pace_car_in and self.flag in CAUTION and self.caution):
                 return None
             if car != (self.caution.restart[0] if self.caution.restart else (self.pace_car if self._pace_leads() else None)):
@@ -739,7 +745,8 @@ class RaceControl:
         return TrackClear(stopped, involved, missing)
 
     def _green_track(self, samples, speeds, connected, mono, now):
-        cars = set(connected) - self.neutralization_excluded - {self.pace_car}
+        cars = {c for c in set(connected) - self.neutralization_excluded - {self.pace_car} if self.on_track(c, samples.get(c))}   # (only who was racing: a car in the garage, on the grid or still loading never blocks the green; one that raced and went silent still does: its sample stays, stale)
+        cars -= self.boxed
         fresh = {c for c, sample in samples.items()
                  if 0 <= mono - sample.stamp <= self.neutralization_rule["stale_telemetry_s"]}
         status = self.track_clear({c: v for c, v in speeds.items() if c in cars}, self._pit_seen, now,
@@ -799,6 +806,7 @@ class RaceControl:
                       and not self.formation and (self.session_ref or {}).get("session_type") == RACE_TYPE)
             if not active:
                 self._green_clear_since = self._green_last_look = None
+                self._green_go_at, self._green_due = None, False   # (a kill switch, a formation or another flag in between: an announced green is not reused)
                 return
             self._green_speeds = dict(speeds)
             self._green_connected = set(connected) if connected is not None else set(samples) | set(speeds)
@@ -829,85 +837,43 @@ class RaceControl:
             if previous_clear != self._green_clear_since:
                 self.audit("auto_green_timer", previous=previous_clear, clear_since=self._green_clear_since,
                            clear=clear, speeds=speeds, rule=rule, executed=False)
-
-    def _neutralization_green(self, car, field):
-        """VSC/FCY branch of green_if_due. Only actual, fresh leader crossings count.
-
-        The first crossing completes the partial lap at activation. Losing the valid
-        leader or seeing it in the pits discards that partial lap, never adds a lap.
-        """
-        rule = self.neutralization_rule
-        mode = rule.get("mode", "off")
-        if (self._green_logged or mode == "off" or "neutralization" in self.auto_off or field is None
-                or self.formation or (self.session_ref or {}).get("session_type") != RACE_TYPE):
-            return None
-        mono, now = self.clock.monotonic(), self.clock.time()
-        samples = {c: s for c, s in field.samples().items()
-                   if c != self.pace_car and c not in self.neutralization_excluded}
-        if mono - self._green_started >= rule.get("green_max_wait_s", 600):
-            self._green_handoff(now, "time_limit")
-        if self._green_warned:
-            return None
-        if not samples:
-            self._green_anchor = None
-            return None
-        leader = max(samples, key=lambda c: samples[c].progress)
-        s = samples[leader]
-        valid = (s.progress >= 1 and 0 <= mono - s.stamp <= rule["stale_telemetry_s"]
-                 and now - self._pit_seen.get(leader, -1e9) >= PIT_EXEMPT_FOR)
-        if not valid:
-            self._green_anchor = None
-            return None
-        if car != leader:
-            return None
-        identity = (leader, s.generation, s.epoch)
-        completed = s.completed_laps
-        if completed is None:
-            return None
-        crossing = (identity, completed)
-        if (self._green_crossing is not None and self._green_crossing[0] == identity
-                and completed <= self._green_crossing[1]):
-            return None
-        self._green_crossing = crossing
-        if self._green_anchor != identity:
-            self._green_anchor = identity
-            self._green_laps = max(self._green_laps, 0)
-            return None
-        self._green_laps += 1
-        self.audit("auto_green_lap", car=car, laps=self._green_laps, clear_since=self._green_clear_since, rule=rule, executed=False)
-        laps = self._green_laps
-        status = self._green_track(samples, self._green_speeds, self._green_connected | set(samples), mono, now)
-        clear = (status.clear and self._green_clear_since is not None and self._green_last_look is not None
-                 and 0 <= mono - self._green_last_look <= rule["stale_telemetry_s"]
-                 and mono - self._green_clear_since >= rule["green_clear_s"])
-        # Recheck the same criterion at EVERY crossing, especially the green itself.
-        if not clear:
-            self.audit("green_held", car=car, reason="track_not_clear", stopped=status.stopped,
-                       involved=sorted(status.involved), missing=status.missing, slow=status.slow,
-                       clear_since=self._green_clear_since, executed=False)
-            if laps >= rule["green_after_laps"] + rule["green_max_extra_laps"]:
-                self._green_handoff(now, "lap_limit")
-            return None
-        if self._green_stage is None and laps >= rule["green_after_laps"] - 1:
-            self._green_stage = "two"
-            self._green_notice("two", now)
-        elif self._green_stage == "two":
-            self._green_stage = "one"
-            self._green_notice("one", now)
-        elif self._green_stage == "one":
-            if not self._green_logged:
-                self.audit("auto_green_decision", laps=laps, clear=clear, executed=mode == "live")
-            if mode == "shadow":
-                if not self._green_logged:
-                    self.autoflags.log.append({"op": "green", "decision": "green", "mode": mode,
-                        "lap": math.floor(s.progress), "laps": laps, "state": self.flag,
-                        "timestamp": now, "text": f"habría vuelto a verde en vuelta {math.floor(s.progress)}"})
+            if self._green_warned:   # (the green is the director's now: an announced one is not shown)
+                self._green_go_at, self._green_due = None, False
+                return
+            due = self._green_clear_since is not None and mono - self._green_clear_since >= rule.get("green_clear_s", 10)
+            if due and self._green_go_at is None:   # the track has been clear long enough: announce the green
+                self._green_go_at = mono + rule.get("green_countdown_s", 5)
+                self.audit("auto_green_notice", verdict="ending", in_s=rule.get("green_countdown_s", 5), executed=rule.get("mode") == "live")
+                if rule.get("mode") == "live":
+                    self.notify(f"{self.flag.upper()} TERMINA: verde en {round(rule.get('green_countdown_s', 5))} s", "flag", hold="togo")   # (the site translates it for the banners: OPR WP banner_i18n.py)
+                else:
+                    self.autoflags.log.append({"op": "ending", "decision": "ending", "mode": rule.get("mode"), "timestamp": now})
+            if not clear:
+                self._green_due = False   # (a green decided by another look is never shown over a track that is not clear now)
+            if not clear and self._green_go_at is not None:   # something stopped again during the countdown: no green
+                self._green_go_at = None
+                self.drop_hold("togo")
+                self.audit("green_held", reason="track_not_clear", stopped=stopped, slow=slow, executed=False)
+            elif due and mono >= self._green_go_at:
+                if rule.get("mode") == "live":
+                    self._green_due = True
+                elif not self._green_logged:   # shadow: what it would have done, once (the calibration replays count it)
                     self._green_logged = True
-                return None
-            return self.set_flag("green", source="neutralization", field=field)
-        if laps >= rule["green_after_laps"] + rule["green_max_extra_laps"]:
-            self._green_handoff(now, "lap_limit")
-        return None
+                    self.audit("auto_green_decision", clear=True, executed=False)
+                    self.autoflags.log.append({"op": "green", "decision": "green", "mode": rule.get("mode"), "timestamp": now, "text": "habría vuelto a verde"})
+
+    @fieldrec.capture(_lock)
+    def take_green(self, field=None) -> bool:
+        """The timed green of a VSC / FCY is due (neutralization_clear_tick announced it and the track stayed clear): show it. -> True when it was shown."""
+        with _lock:
+            rule = self.neutralization_rule
+            fresh = self._green_last_look is not None and 0 <= self.clock.monotonic() - self._green_last_look <= rule.get("stale_telemetry_s", 1.5)   # (decided on a look that is still current)
+            due, self._green_due = self._green_due and fresh and not self._green_warned and self._green_go_at is not None and self._green_clear_since is not None, False
+            if not due or self.flag not in SLOWING or self.pace_out or rule.get("mode") != "live" or "neutralization" in self.auto_off:
+                return False
+            self.audit("auto_green_decision", clear=True, executed=True)
+            self.set_flag("green", source="neutralization", field=field)
+            return True
 
     @fieldrec.capture(_lock)
     def caution_lap(self, car: int, speeds: dict[int, float], now: float, connected: set[int] | None = None) -> str | None:
@@ -1148,6 +1114,14 @@ class RaceControl:
                     if car_id != self.pace_car:
                         self.caution.pit_enter(car_id)
 
+    def race_started(self, now: float) -> bool:
+        """acServer's own lights went out this long ago (its session clock): before that, everybody stands on the grid and nothing is an incident."""
+        return self.race_t0 is None or (self.race_t0 > 0 and now >= self.race_t0 + self.neutralization_rule.get("arm_after_start_s", 3))
+
+    def on_track(self, car: int, sample) -> bool:
+        """Has this car raced since the start in its current continuous stretch? (A stopped car that never did is no hazard: the grid, the garage, a spectator, a car back in its box by Escape.)"""
+        return sample is not None and self._moved.get(car) == (sample.generation, sample.epoch)
+
     @fieldrec.capture(_lock)
     def incident_step(self, speeds: dict[int, float], field, now: float, connected=None) -> tuple[dict | None, list[tuple]]:
         """One look for an incident while racing under green. -> (the new proposal, actions): with `auto_yellow` the yellow is already out (actions are the NASCAR ones to carry out)."""
@@ -1155,6 +1129,12 @@ class RaceControl:
             rule = self.neutralization_rule
             mono = self.clock.monotonic()
             samples = field.samples()
+            if self.race_started(now):   # who has raced since the lights, and in which continuous stretch (a teleport or a new driver in the slot starts it again)
+                for c, v in speeds.items():
+                    if (sm := samples.get(c)) is not None and v >= MOVING_KMH and 0 <= mono - sm.stamp <= rule.get("stale_telemetry_s", 1.5):
+                        self._moved[c] = (sm.generation, sm.epoch)
+            else:
+                self._moved.clear()
             self.neutralization_clear_tick(samples, speeds, mono, now, connected)
             if self._hold_armed is not None and self._hold_go is None and any(v > START_HOLD_MOVE_KMH for c, v in speeds.items() if c != self.pace_car):   # (the pace car leaves the pits during the countdown: it is not the lights)
                 self._hold_go = mono   # (the lights went out: the first row is free from the start, the rest follow every step)
@@ -1169,8 +1149,8 @@ class RaceControl:
                 mode = "off" if "neutralization" in self.auto_off else rule.get("mode", "off")
                 mono = self.clock.monotonic()
                 samples = {c: s for c, s in field.samples().items() if c != self.pace_car and c not in self.neutralization_excluded}
-                in_pit = {c for c, t in self._pit_seen.items() if now - t < PIT_RECENT}
-                racing = (self.session_ref or {}).get("session_type") == RACE_TYPE and (self.flag in ("green", "white") or (self.flag in SLOWING and self._neutralization_flag and not self.pace_out)) and not self.formation
+                in_pit = {c for c, t in self._pit_seen.items() if now - t < PIT_RECENT} | self.boxed
+                racing = (self.session_ref or {}).get("session_type") == RACE_TYPE and self.race_started(now) and (self.flag == "green" or (self.flag in SLOWING and self._neutralization_flag and not self.pace_out)) and not self.formation   # (never on the grid, nor once the white flag is out: the last lap keeps only the local danger warning)
                 stale = sorted(c for c, sample in samples.items() if not 0 <= mono - sample.stamp <= rule.get("stale_telemetry_s", 3))
                 gate = (mode, racing, tuple(sorted(self.auto_off)), tuple(stale))
                 if gate != self._audit_gate:
@@ -1180,7 +1160,7 @@ class RaceControl:
                     self._audit_gate = gate
                 self._spin_clear_tick(samples, speeds, in_pit, connected, mono, now, mode)
                 fresh_damage = {c: level for c, (level, at) in self.damage.items() if now - at <= DAMAGE_FRESH_S}   # (a wreck: the hub's own report of its damage, recent)
-                decision = self.neutralization_watch.step(mono, samples, speeds, in_pit, racing, {**rule, "mode": mode}, fresh_damage)
+                decision = self.neutralization_watch.step(mono, samples, speeds, in_pit, racing, {**rule, "mode": mode}, fresh_damage, self.track_len)
                 if decision:
                     if decision["kind"] in ("spin", "stopped", "wreck", "immobile"):   # (a stopped car: its end is judged the same whichever step of the stop we are at)
                         for c in [*decision["cars"], *decision.get("spin_cars", ())]:
@@ -1195,7 +1175,7 @@ class RaceControl:
                         target = rule["mode_by_category"].get(category, rule.get("default_mode", "VSC"))
                     elif decision["kind"] in ("wreck", "immobile"):   # a wreck, or a car that cannot move: the safety car
                         target = "SC"
-                    if decision["kind"] in ("spin", "pileup") and len(decision["events"]) >= rule["severe"]["cars"]:
+                    if decision["kind"] == "pileup" and len(decision["cars"]) >= rule["severe"]["cars"]:
                         target = "SC"
                         decision["cars"] = sorted(decision["events"])
                     self.autoflags.log.append({**decision, "op": "open", "decision": target, "mode": mode,
@@ -1209,10 +1189,10 @@ class RaceControl:
                             self.audit("neutralization_discard", reason="cooldown", **evidence, executed=False)
                             return None, []
                         pace = field.samples().get(self.pace_car)
-                        if pace is None or not 0 <= mono - pace.stamp <= rule["stale_telemetry_s"]:
-                            self.audit("neutralization_discard", reason="pace_unavailable", **evidence, executed=False)
-                            self.notify("SC recomendado, sácalo a mano: pace car no disponible en la sesión", "flag")
-                            return None, []
+                        if pace is None or not 0 <= mono - pace.stamp <= rule["stale_telemetry_s"]:   # no pace car to lead a safety car: a full course yellow instead (a server with nobody at the desk must not do nothing)
+                            self.audit("neutralization_degraded", reason="pace_unavailable", to="FCY", **evidence, executed=True)
+                            target = "FCY"
+                    if mode == "live" and target == "SC":
                         if self.flag in SLOWING:
                             # End the virtual caution through the existing cleanup before starting a fresh SC.
                             self.set_flag("green", now=now, source="incident", field=field)
@@ -1809,7 +1789,7 @@ class RaceControl:
             active = yellow and mode != "off" and "yellow" not in self.auto_off and not self.caution and not self.nascar and self._sanctioned()
             self.yellowjudge.window_s = float(rule["window_s"])
             pc = self.pace_car
-            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR}
+            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR} | self.boxed   # (standing in a pit box: not judged)
             for e in self.yellowjudge.step(mono, self._yellow_id, active, {c: s for c, s in samples.items() if c != pc}, {c: v for c, v in speeds.items() if c != pc}, in_pit):
                 if e[0] == "open":
                     self.flag_new.append({"msg": "yellow_open", "car": e[1], "passed": list(e[2]), "seconds": e[3], "live": mode == "live"})
@@ -1903,7 +1883,7 @@ class RaceControl:
         with _lock:
             models = models or {}
             pc = self.pace_car
-            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR}
+            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR} | self.boxed   # (standing in a pit box: not judged)
             stype = (self.session_ref or {}).get("session_type")
             green = stype in (1, 2, 3) and self.flag in ("green", "white")   # practice, qualifying or race (ACSP 1/2/3): an unknown session type never teaches a reference lap
             delta_on = self.flag in SLOWING and self.vsc_mode == "delta"
@@ -1967,7 +1947,7 @@ class RaceControl:
             hold = self.caution is not None and self.caution.keep_frozen and self.flag in CAUTION   # the restart of a red flag behind the pace car: the grid order holds
             active = slowing or hold
             pc = self.pace_car
-            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR}
+            in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR} | self.boxed   # (standing in a pit box: not judged)
             events = self.passjudge.step(mono, self.vsc_id if slowing or not hold else self._red_id, active, {c: s for c, s in samples.items() if c != pc}, {c: v for c, v in speeds.items() if c != pc}, in_pit)
             if not events:
                 return []
@@ -2023,7 +2003,18 @@ class RaceControl:
     def autoflags_view(self) -> dict:
         with _lock:
             return {**self.autoflags.view(), "pace": [], "delta": sorted([*self.deltajudge.log, *self.pacedelta.log], key=lambda x: x["t"])[-30:], "auto_off": sorted(self.auto_off),
-                    "vsc_mode": self.vsc_mode, "vsc_fallback": self.vsc_fallback, "ref_models": sorted(self.reflaps.best)}
+                    "vsc_mode": self.vsc_mode, "vsc_fallback": self.vsc_fallback, "ref_models": sorted(self.reflaps.best), "judges": self.judges_view()}
+
+    def judges_view(self) -> dict:
+        """What the director's «Jueces automáticos» strip shows: are the race judges looking yet, who stands in a pit box, and how far the timed green of a VSC / FCY is."""
+        mono, now = self.clock.monotonic(), self.clock.time()
+        race = (self.session_ref or {}).get("session_type") == RACE_TYPE
+        return {"race": race, "armed": race and self.race_started(now) and not self.formation,
+                "starts_in_s": round(self.race_t0 + self.neutralization_rule.get("arm_after_start_s", 3) - now) if race and self.race_t0 and not self.race_started(now) else None,
+                "boxed": sorted(self.boxed), "mode": self.neutralization_rule.get("mode", "off"),
+                "clear_s": round(mono - self._green_clear_since) if self.flag in SLOWING and self._green_clear_since is not None else None,
+                "green_in_s": max(0, round(self._green_go_at - mono)) if self.flag in SLOWING and self._green_go_at is not None else None,
+                "handoff": self._green_warned}
 
     @fieldrec.capture(_lock)
     def give_back_tick(self, progress: dict[int, float], speeds: dict[int, float], now: float) -> list[tuple]:

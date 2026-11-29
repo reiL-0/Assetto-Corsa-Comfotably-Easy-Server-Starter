@@ -15,7 +15,7 @@ from app.live.field import Field, Sample
 
 FORMAT = "acm-field-v1"
 METHODS = frozenset((
-    "incident_step", "neutralization_clear_tick", "green_if_due", "pace_tick", "pass_tick",
+    "incident_step", "neutralization_clear_tick", "green_if_due", "take_green", "pace_tick", "pass_tick",
     "give_back_tick", "give_back_report", "contact", "report_pit", "set_flag",
     "start_formation", "formation_lap", "formation_green", "formation_tick", "formation_go", "pace_adapt", "pace_watch", "pace_to_pits", "pace_deploy", "pace_teleport", "set_pace_car",
     "give_back_due_now", "caution_lap", "caution_tick", "restart_plan", "stage_break",
@@ -34,7 +34,7 @@ def enabled(server_id):
 EXCLUDED = {
     **dict.fromkeys(("track_clear", "without_pace_car", "pace_car_state", "caution_eta", "grace_left",
                     "auto_for", "auto_live", "judging_continuously", "delta_block", "autoflags_view",
-                    "give_back_peek", "give_back_view", "cuts_view", "snapshot", "line_up", "driver_marks", "start_hold_view", "mpit_view"), "Read-only view/filter"),
+                    "give_back_peek", "give_back_view", "cuts_view", "snapshot", "line_up", "driver_marks", "start_hold_view", "mpit_view", "judges_view", "race_started", "on_track"), "Read-only view/filter"),
     "audit": "Output sink; replay installs its own decision collector",
     "notify": "Presentation notices only; may contain private names",
     "drop_hold": "Presentation notice lifetime only",

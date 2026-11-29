@@ -121,6 +121,19 @@ class Watch:
         return {c for c, t in self.involved.items() if now - t < within}
 
 
+def cluster(cars, samples, length, radius):
+    """The biggest group of these cars that stand close together along the track (each within `radius` m of the next, across the line too). Unknown length: all of them (not checked)."""
+    if not length or len(cars) < 2:
+        return list(cars)
+    pos = sorted((samples[c].progress % 1.0 * length, c) for c in cars)
+    groups = [[pos[0]]]
+    for p in pos[1:]:
+        (groups[-1].append(p) if p[0] - groups[-1][-1][0] <= radius else groups.append([p]))
+    if len(groups) > 1 and pos[0][0] + length - pos[-1][0] <= radius:   # (the first and last groups meet across the line)
+        groups[0] = groups.pop() + groups[0]
+    return sorted(c for _, c in max(groups, key=len))
+
+
 RECOVERY_TICKS = 2  # consecutive fresh recovered samples before a neutralization car rearms
 
 
@@ -135,7 +148,7 @@ class NeutralizationWatch:
         self.last_pileup = None  # (time, involved cars), suppress overlapping incidents within the window
         self.emitted = {}  # car -> the escalations already said for its CURRENT stop ("stopped" -> VSC / FCY, "wreck" / "immobile" -> safety car): each once per stop
 
-    def step(self, now, samples, speeds, in_pit, racing, rule, damage=None):
+    def step(self, now, samples, speeds, in_pit, racing, rule, damage=None, length=None):
         """`damage`: car -> the damage % its own game reported recently (fresh ones only). Returns the decision of this look or None: spin / slow_car / pileup as before, plus the escalations of a car that stays stopped."""
         if not racing or rule.get("mode", "off") == "off":
             self.state.clear(); self.events.clear(); self.flagged.clear()
@@ -197,8 +210,8 @@ class NeutralizationWatch:
                     self.events[c] = (now, kind)
                     new.append(c)
         self.events = {c: e for c, e in self.events.items() if c in fresh and now - e[0] <= rule["pileup"]["window_s"]}
-        def spin_or_pileup():   # what the spins confirmed in this look are: a spin, or (enough cars within the window) a pile-up, severe or not
-            cars = sorted(self.events)
+        def spin_or_pileup():   # what the spins confirmed in this look are: a spin, or (enough cars within the window AND close together on the track) a pile-up, severe or not
+            cars = cluster(sorted(self.events), samples, length, rule["pileup"].get("radius_m", 300))
             pileup = len(cars) >= rule["pileup"]["cars"]
             if pileup:
                 if (self.last_pileup is not None
@@ -209,7 +222,7 @@ class NeutralizationWatch:
                 self.last_pileup = (now, set(cars))
             return {"kind": "pileup" if pileup else self.events[new[0]][1], "cars": cars if pileup else new,
                     "speeds": {c: speeds[c] for c in cars}, "window_s": rule["pileup"]["window_s"], "t": now,
-                    "events": {c: {"t": self.events[c][0], "kind": self.events[c][1]} for c in cars}}
+                    "events": {c: {"t": self.events[c][0], "kind": self.events[c][1]} for c in (cars if pileup else self.events)}}
 
         if esc:   # a car that stays stopped: the safety car outranks the VSC / FCY, which outranks the local decisions
             kind = next((k for k in ("wreck", "immobile", "stopped") if any(v[0] == k for v in esc.values())))

@@ -469,7 +469,7 @@ def test_an_fcy_runs_its_delta_from_the_deployment_and_only_punishes_who_is_stil
     t, out = drive(j, 160.0, 0.0, 10.0, punish_from=20.0)   # braking late inside the grace: far under -tol, and nobody is judged
     assert out == [] and j.state(1)["delta"] < -0.2 and j.totals(1)[1][1] == 0.0, "the delta runs and shows, the total that proposes the severe penalty does not count the grace"
     t, out = drive(j, 65.0, t, 20.0, punish_from=20.0)   # the grace ends and he is at the pace, still in debt: no offence
-    assert out == [] and j.state(1)["delta"] < -0.2, "a debt held at the legal speed is not punished"
+    assert out == [] and j.state(1)["delta"] > -0.2, "what was gained inside the grace is shown, never carried into the judging (2026-11-29: penalties right after a VSC)"
     t, out = drive(j, 160.0, t, 3.0, punish_from=20.0)   # ... but going quick again after the grace is
     assert len(out) == 1 and out[0]["car"] == 1, out
 

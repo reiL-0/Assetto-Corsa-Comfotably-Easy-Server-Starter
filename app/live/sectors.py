@@ -182,6 +182,9 @@ class DeltaJudge:
             prev, c["prev"] = c["prev"], (b, t)
             if prev is None or prev[0] != b - 1 or prev[1] < since:
                 continue   # not a complete sector driven since the judging started
+            if prev[1] < punish_from <= t:   # the sector in which the grace ended: the delta of the grace is shown, never carried into the judging
+                c["delta"], c["strikes"] = 0.0, 0
+                continue
             dt = t - prev[1]
             c["delta"] = min(self.credit_s, c["delta"] + dt - profile[(b - 1) % N] / 1000.0)
             gain = dt < profile[(b - 1) % N] / 1000.0 - GAIN_MARGIN_S   # (still taking time off the virtual car: a debt carried at the legal pace is not a new offence, as a steward would not give one)
