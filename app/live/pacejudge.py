@@ -70,7 +70,10 @@ class PaceDeltaJudge:
             eff = v if v <= pace else pace if v <= pace + band else v - band   # (the dead band: pace .. pace + band counts as the pace)
             step_s = (s.stamp - st["t"]) * (1.0 - eff / pace)
             after = (s.stamp - max(st["t"], punish_from)) / (s.stamp - st["t"])   # the share of this interval that lies after the grace's end: 0 = all inside it, 1 = all after
-            st["delta"] = min(self.credit_s, st["delta"] + step_s)
+            if st["t"] < punish_from <= s.stamp:   # the grace ends inside this interval: what was gained during it is shown, never carried into the judging
+                st["delta"] = min(self.credit_s, step_s * after)
+            else:
+                st["delta"] = min(self.credit_s, st["delta"] + step_s)
             if after > 0:
                 st["real"] += step_s * after   # (no credit limit: what the car has gained or lost since the grace ended)
             st["t"] = s.stamp

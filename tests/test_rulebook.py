@@ -180,7 +180,7 @@ def test_old_rulebooks_receive_live_neutralization_defaults():
     assert rb.schema_version == 1 and n.mode == "live" and n.default_mode == "VSC"
     assert n.mode_by_category == {}
     assert n.max_auto_time_penalty_s == 10
-    assert (n.green_after_laps, n.green_clear_s, n.green_max_extra_laps) == (3, 15, 3)
+    assert (n.green_after_laps, n.green_clear_s, n.green_max_extra_laps) == (3, 10, 3)   # (10 s since the timed green of 2026-11-29)
     assert (n.slow_car.pace_ratio, n.slow_car.sustained_s, n.spin.stopped_s) == (0.6, 8, 5)
     assert (n.pileup.cars, n.pileup.window_s, n.pileup.escalate_to) == (3, 10, "FCY")
     assert (n.severe.cars, n.severe.escalate_to, n.stale_telemetry_s) == (5, "SC", 1.5)

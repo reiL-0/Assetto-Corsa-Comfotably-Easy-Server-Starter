@@ -98,8 +98,7 @@ def test_pace_judge_and_auto_green_use_real_methods(monkeypatch):
             samples = field.samples()
             rc.incident_step({0: 150}, field, 1000 + t)
             rc.pace_tick(samples, {0: 150}, t, 1000 + t)
-            if t in (6, 7, 8, 9):
-                rc.green_if_due(0, field)
+            rc.take_green(field)   # (the green of an FCY is timed: clear track, "ENDING", then the green)
     events, rc = record_scenario(monkeypatch, feed)
     result = replay(events)
     assert result == replay(events)

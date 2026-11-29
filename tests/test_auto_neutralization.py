@@ -1,5 +1,7 @@
 """Automatic neutralization of a race that is not NASCAR: a car stopped on the track brings the VSC / FCY the server selected; a wreck (stopped + a lot of damage) or a car that never moves brings the safety car;
 a slow car (a slow driver) never brings anything. Numbers calibrated on the production audit of 2026-11-07..14 (see ops/calibrate_neutralization.py)."""
+from unittest.mock import Mock
+
 import pytest
 
 from app.live.field import Field
@@ -39,7 +41,7 @@ def test_a_car_stopped_long_enough_brings_the_selected_vsc_or_fcy(monkeypatch):
         rc, feed = race(monkeypatch, category=category)
         run(feed, 6, {2: 0})   # the existing 5 s confirmation (a spin): still only a local decision
         assert rc.flag == "green" and rc.autoflags.log[-1]["kind"] == "spin"
-        run(feed, 4, {2: 0}, start=7)   # 8 s stopped
+        run(feed, 16, {2: 0}, start=7)   # 20 s stopped
         assert rc.flag == expected, category
         assert rc.autoflags.log[-1]["kind"] == "stopped" and rc.autoflags.log[-1]["cars"] == [2]
 
@@ -84,10 +86,12 @@ def test_a_wreck_brings_the_safety_car_at_once_but_only_with_fresh_damage(monkey
     assert rc.flag == "green"
 
 
-def test_without_a_pace_car_the_safety_car_is_only_recommended(monkeypatch):
+def test_without_a_pace_car_the_safety_car_degrades_to_fcy(monkeypatch):
     rc, feed = race(monkeypatch, pace=False)
-    run(feed, 62, {2: 0})
-    assert rc.flag == "vsc" and "SC recomendado" in rc.notices[-1]["text"]
+    rc.audit = Mock()
+    run(feed, 6, {2: 0}, damage={2: 90})
+    assert rc.flag == "fcy"
+    assert any(c.args == ("neutralization_degraded",) and c.kwargs["reason"] == "pace_unavailable" for c in rc.audit.call_args_list)
 
 
 def test_shadow_records_the_decisions_and_does_nothing_visible(monkeypatch):
@@ -113,10 +117,10 @@ def test_a_zero_switches_each_escalation_off(monkeypatch, off):
 
 def test_the_rule_keeps_its_order_and_an_old_snapshot_gets_the_defaults():
     n = Neutralization()
-    assert (n.spin.stopped_s, n.spin.escalate_s, n.severe.immobile_s, n.severe.damage_pct) == (5, 8, 60, 80)
+    assert (n.spin.stopped_s, n.spin.escalate_s, n.severe.immobile_s, n.severe.damage_pct) == (5, 20, 60, 80)
     old = Neutralization.model_validate({k: v for k, v in n.model_dump().items() if k not in ("spin", "severe")} | {"spin": {"resume_kmh": 30, "clear_s": 5, "stopped_s": 5}, "severe": {"cars": 5}})
-    assert (old.spin.escalate_s, old.severe.immobile_s) == (8, 60), "a reglamento saved before this validates and takes the defaults"
-    assert Neutralization(spin=SpinRule(stopped_s=10)).spin.escalate_s == 8, "a league that only raises the confirmation does not become invalid"
+    assert (old.spin.escalate_s, old.severe.immobile_s) == (20, 60), "a reglamento saved before this validates and takes the defaults"
+    assert Neutralization(spin=SpinRule(stopped_s=10)).spin.escalate_s == 20, "a league that only raises the confirmation does not become invalid"
 
 
 def test_the_vsc_never_comes_before_the_stop_is_confirmed(monkeypatch):
@@ -145,7 +149,7 @@ def test_two_escalations_in_the_same_look_both_get_their_decision(monkeypatch):
 
 
 def test_a_spin_confirmed_in_the_same_look_as_an_escalation_is_still_judged_to_its_end(monkeypatch):
-    rc, feed = race(monkeypatch)
+    rc, feed = race(monkeypatch, spin=SpinRule(escalate_s=8))
     run(feed, 3, {1: 0})                        # car 1 stopped from t=1
     run(feed, 6, {1: 0, 2: 0}, start=4)         # car 2 from t=4: at t=9 car 1 reaches 8 s (VSC) and car 2 its 5 s (spin) together
     assert rc.flag == "vsc"
@@ -153,7 +157,7 @@ def test_a_spin_confirmed_in_the_same_look_as_an_escalation_is_still_judged_to_i
 
 
 def test_a_pileup_confirmed_in_the_same_look_as_the_vsc_step_is_not_lost(monkeypatch):
-    rc, feed = race(monkeypatch, mode="shadow", severe=SevereRule(cars=4))   # (shadow: the look goes on after the decision)
+    rc, feed = race(monkeypatch, mode="shadow", severe=SevereRule(cars=4), spin=SpinRule(escalate_s=8))   # (shadow: the look goes on after the decision)
     run(feed, 3, {0: 0})                              # car 0 stopped from t=1: its 8 s are at t=9
     run(feed, 6, {0: 0, 1: 0, 2: 0, 3: 0}, start=4)   # cars 1-3 from t=4: their 5 s are at t=9 too: 4 cars in the window = severe
     assert [e["decision"] for e in rc.autoflags.log if e.get("kind") == "pileup"] == ["SC"], list(rc.autoflags.log)

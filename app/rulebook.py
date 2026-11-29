@@ -234,12 +234,13 @@ class SpinRule(_Strict):
     resume_kmh: float = Field(default=30, ge=5, le=100)
     clear_s: float = Field(default=5, ge=1, le=60)
     stopped_s: float = Field(default=5, ge=1, le=120)
-    escalate_s: float = Field(default=8, ge=0, le=300)   # a car stopped this long on the track (not in the pits) brings the VSC / FCY the server selected (never before the stop is confirmed: `stopped_s`); 0 = never. Not the slow car: only a stopped one
+    escalate_s: float = Field(default=20, ge=0, le=300)   # (20 s: in the races of 2026-11 a stopped car rejoined or went to the pits well within it, and the director took most 8 s VSCs back at once) a car stopped this long on the track (not in the pits) brings the VSC / FCY the server selected (never before the stop is confirmed: `stopped_s`); 0 = never. Not the slow car: only a stopped one
 
 
 class PileupRule(_Strict):
     cars: int = Field(default=3, ge=2, le=50)
     window_s: float = Field(default=10, ge=1, le=120)
+    radius_m: float = Field(default=300, ge=20, le=5000)   # the stopped cars of a pile-up are this close to each other along the track (two spins far apart are two incidents); unknown length: not checked
     escalate_to: Literal["FCY"] = "FCY"
 
 
@@ -257,8 +258,11 @@ class Neutralization(_Strict):
     default_mode: Literal["VSC", "FCY"] = "VSC"
     mode_by_category: dict[Annotated[str, StringConstraints(max_length=64)], Literal["VSC", "FCY"]] = Field(default_factory=dict, max_length=100)
     max_auto_time_penalty_s: int = Field(default=10, ge=1, le=60)
-    green_after_laps: int = Field(default=3, ge=1, le=10)
-    green_clear_s: float = Field(default=15, ge=1, le=300)
+    green_after_laps: int = Field(default=3, ge=1, le=10)   # (kept so saved rulebooks still validate: the VSC / FCY green is timed now, not counted in laps)
+    green_clear_s: float = Field(default=10, ge=1, le=300)   # the track clear this long -> "VSC ENDING" ...
+    green_countdown_s: float = Field(default=5, ge=0, le=60)   # ... and the green this much later, if the track is still clear
+    arm_after_start_s: float = Field(default=3, ge=0, le=120)   # the race judges look at the track only this long after acServer's own start of the race (the lights): never on the grid
+    pit_anchor_m: float = Field(default=10, ge=0, le=50)   # a car standing this close to a pit box (where a car appeared when it joined) is in the pits; 0 = only the hub's report
     green_max_wait_s: int = Field(default=600, ge=60, le=1800)
     green_max_extra_laps: int = Field(default=3, ge=0, le=10)
     slow_car: SlowCarRule = Field(default_factory=SlowCarRule)

@@ -58,11 +58,13 @@ def test_off_stale_and_director_kill_do_nothing(monkeypatch, mode, stale, killed
     assert rc.flag == "green" and not rc.autoflags.log and not rc.penalties
 
 
-def test_severe_live_without_pace_car_warns(monkeypatch):
+def test_severe_live_without_pace_car_degrades_to_fcy(monkeypatch):
     rc, feed = scenario(monkeypatch, "live", count=5)
+    rc.audit = Mock()
     for t in range(1, 8):
         feed(t, 0)
-    assert rc.flag == "green" and "SC recomendado" in rc.notices[-1]["text"]
+    assert rc.flag == "fcy"
+    assert any(c.args == ("neutralization_degraded",) and c.kwargs["reason"] == "pace_unavailable" for c in rc.audit.call_args_list)
     assert rc.autoflags.log[-1]["decision"] == "SC"
     assert rc.autoflags.log[-1]["mode"] == "live"
 
@@ -207,7 +209,7 @@ def test_one_recovery_tick_does_not_rearm_car_after_window():
 
 
 @pytest.mark.parametrize("mode", ["shadow", "live"])
-def test_severe_threshold_below_pileup_records_sc_without_execution(monkeypatch, mode):
+def test_severe_threshold_below_pileup_remains_local(monkeypatch, mode):
     rc, feed = scenario(monkeypatch, mode=mode, count=2)
     rc.neutralization_rule["severe"]["cars"] = 2
     rc.neutralization_rule["pileup"]["cars"] = 3
@@ -217,10 +219,10 @@ def test_severe_threshold_below_pileup_records_sc_without_execution(monkeypatch,
         assert feed(t, 0) == (None, [])
     setter.assert_not_called()
     assert rc.flag == "green" and not rc.penalties
-    assert bool(rc.notices) == (mode == "live")
+    assert not rc.notices
     assert len(rc.autoflags.log) == 1
     decision = rc.autoflags.log[-1]
-    assert decision["decision"] == "SC"
+    assert decision["decision"] == "local"
     assert decision["mode"] == mode
     assert decision["cars"] == [0, 1]
 
@@ -286,36 +288,34 @@ def green_race(monkeypatch):
         field.samples.return_value = samples
         field.snapshot.return_value = {c: s.progress for c, s in samples.items()}
         rc.incident_step({1: 80, 2: speed}, field, 1000 + t)
-        return rc.green_if_due(car, field) if crossing else None
+        if crossing:
+            assert rc.green_if_due(car, field) is None
+        return rc.take_green(field) if crossing else False
 
     return rc, field, feed
 
 
 @pytest.mark.parametrize("flag", ["vsc", "fcy"])
-def test_green_after_full_leader_laps_and_continuous_clear_track(green_race, flag):
+def test_green_after_continuous_clear_track_and_countdown(green_race, flag):
     rc, _field, feed = green_race
     rc.set_flag(flag, 80)
-    feed(0, crossing=True)  # partial first lap
-    feed(1)
-    assert feed(2, lap=6, crossing=True) is None
-    feed(3, lap=6)
-    assert feed(4, lap=7, crossing=True) is None
-    assert [n["text"] for n in rc.notices] == [f"{flag.upper()}: UNA PARA VERDE / ONE TO GREEN"]
-    feed(5, lap=7)
-    assert feed(6, lap=8, crossing=True) == []
+    for t in range(7):
+        assert not feed(t, crossing=True)
+    assert [n["text"] for n in rc.notices] == [f"{flag.upper()} TERMINA: verde en 5 s"]
+    assert feed(7, crossing=True)
     assert rc.flag == "green" and not rc.penalties
 
 
 def test_dirty_track_hands_off_once_without_forcing_even_after_recovery(green_race):
     rc, _field, feed = green_race
-    for t in range(9):
-        feed(t, lap=5 + t // 2, speed=0, crossing=t % 2 == 0)
+    rc.neutralization_rule["green_max_wait_s"] = 60
+    feed(0)
+    for t in range(1, 62):
+        feed(t, speed=0)
     assert rc.flag == "vsc"
     assert len(rc.notices) == 1 and "Máximo" in rc.notices[0]["text"]
-    feed(9, lap=9)
-    feed(10, lap=10, crossing=True)  # only one clear second
-    feed(11, lap=10)
-    assert feed(12, lap=11, crossing=True) is None
+    for t in range(62, 75):
+        assert not feed(t)
     assert rc.flag == "vsc" and len(rc.notices) == 1
 
 
@@ -334,39 +334,31 @@ def test_green_shadow_off_and_kill_switch_emit_no_green(green_race, mode, killed
     decisions = [d for d in rc.autoflags.log if d.get("op") == "green"]
     assert len(decisions) == (1 if mode == "shadow" else 0)
     if decisions:
-        assert decisions[0]["lap"] == 8 and "vuelta 8" in decisions[0]["text"]
+        assert "habría vuelto a verde" in decisions[0]["text"]
 
 
 def test_manual_green_cancels_and_new_neutralization_resets(green_race):
     rc, field, feed = green_race
-    feed(0, crossing=True)
-    feed(1)
-    feed(2, lap=6, crossing=True)
+    for t in range(3):
+        feed(t)
+    assert rc._green_go_at == 7
     rc.set_flag("green", field=field)
-    assert feed(3, lap=7, crossing=True) is None
-    assert rc.flag == "green"
+    assert not feed(3) and rc.flag == "green"
     rc.set_flag("fcy", 80, field=field)
-    for t in range(4, 8):
-        assert feed(t, lap=7 + (t - 4) // 2, crossing=t % 2 == 0) is None
-    assert rc.flag == "fcy"
-    assert feed(8, lap=9, crossing=True) is None
-    feed(9, lap=9)
-    assert feed(10, lap=10, crossing=True) == []
+    for t in range(4, 11):
+        assert not feed(t)
+    assert feed(11, crossing=True) and rc.flag == "green"
 
 
-def test_new_flag_while_active_restarts_lap_and_clear_counters(green_race):
+def test_new_flag_while_active_restarts_clear_timer(green_race):
     rc, field, feed = green_race
-    feed(0, crossing=True)
-    feed(1)
-    feed(2, lap=6, crossing=True)
+    for t in range(3):
+        feed(t)
+    assert rc._green_go_at == 7
     rc.set_flag("fcy", 80, field=field)
-    feed(3, lap=6, crossing=True)
-    feed(4, lap=6)
-    assert feed(5, lap=7, crossing=True) is None
-    feed(6, lap=7)
-    assert feed(7, lap=8, crossing=True) is None
-    feed(8, lap=8)
-    assert feed(9, lap=9, crossing=True) == []
+    for t in range(3, 10):
+        assert not feed(t)
+    assert feed(10, crossing=True) and rc.flag == "green"
 
 
 @pytest.mark.parametrize("bad", ["stale", "pit", "prestart", "no_leader", "follower", "epoch"])
@@ -390,7 +382,7 @@ def test_stale_telemetry_interrupts_clear_interval(green_race):
     feed(1)
     feed(2, lap=6, crossing=True, stale=True)
     feed(3, lap=6)
-    assert feed(4, lap=7, crossing=True) is None
+    assert not feed(4, lap=7, crossing=True)
     assert rc.flag == "vsc"
 
 
@@ -413,7 +405,7 @@ def test_new_incident_neutralization_judges_share_one_penalty(monkeypatch, flag,
     assert len(rc.violations) == 1
 
 
-def test_auto_green_adapter_uses_current_telemetry_and_announces_existing_green(green_race, monkeypatch):
+def test_auto_green_adapter_uses_current_telemetry_without_crossing_green(green_race, monkeypatch):
     from types import SimpleNamespace
 
     from app import racecontrol as adapter
@@ -424,13 +416,13 @@ def test_auto_green_adapter_uses_current_telemetry_and_announces_existing_green(
     say, actions = Mock(), Mock()
     monkeypatch.setattr(adapter, "_say", say)
     monkeypatch.setattr(adapter, "nascar_actions", actions)
-    for t in range(7):
+    for t in range(8):
         feed(t, lap=5 + t // 2)
-        if t % 2 == 0:
-            adapter.auto_green(42, rc, 1)
-    assert rc.flag == "green"
-    say.assert_called_once_with(rc, adapter.SAY["green"], "flag")
-    actions.assert_called_once_with(42, rc, [])
+        adapter.auto_green(42, rc, 1)
+    assert rc.flag == "vsc" and rc._green_due
+    say.assert_not_called()
+    actions.assert_not_called()
+    assert rc.take_green(field) and rc.flag == "green"
 
 
 def test_lap_packet_dispatches_existing_auto_green_for_virtual_neutralization(monkeypatch):
@@ -458,8 +450,8 @@ def test_virtual_green_still_applies_when_nascar_is_armed(green_race):
     from app.live.nascar import Nascar
     rc, _field, feed = green_race
     rc.nascar = Nascar(100)
-    for t in range(7):
-        feed(t, lap=5 + t // 2, crossing=t % 2 == 0)
+    for t in range(8):
+        feed(t, lap=5 + t // 2, crossing=True)
     assert rc.flag == "green"
 
 
@@ -471,22 +463,13 @@ def test_physical_sc_exit_is_not_taken_over_by_virtual_green(green_race):
     assert rc.flag == "vsc" and not rc.notices
 
 
-@pytest.mark.parametrize("progress, counters, expected", [
-    ([3.1, 4.999, 5.001], [4, 5, 5], 1),
-    ([4.1, 4.2, 4.3], [4, 5, 6], 2),
-    ([4.1, 5.1, 6.1], [None, None, None], -1),
-    ([4.1, 5.1, 6.1, 7.1], [4, 5, 4, 5], 1),
-])
-def test_green_counts_only_strictly_increasing_completed_laps(green_race, progress, counters, expected):
-    from types import SimpleNamespace
+@pytest.mark.parametrize("progress", [[3.1, 4.999, 5.001], [4.1, 4.2, 4.3]])
+def test_virtual_green_does_not_depend_on_leader_crossings(green_race, progress):
     rc, field, feed = green_race
-    rc.neutralization_rule["green_clear_s"] = 100
-    for t, (p, completed) in enumerate(zip(progress, counters)):
-        feed(t)
-        field.samples.return_value = {1: SimpleNamespace(progress=p, epoch=1,
-            generation=0, stamp=t, completed_laps=completed)}
-        rc.green_if_due(1, field)
-    assert rc._green_laps == expected
+    for t in range(8):
+        assert rc.green_if_due(1, field) is None
+        green = feed(t, lap=progress[t % len(progress)], crossing=True)
+    assert green and rc.flag == "green"
 
 
 @pytest.mark.parametrize("mode", ["shadow", "live"])
@@ -539,8 +522,12 @@ def test_severe_deployment_guards(monkeypatch, blocked):
     rc.set_flag = setter
     for t in range(1, 8):
         feed(t, 0)
-    setter.assert_not_called()
-    assert rc.flag == "green"
+    if blocked == "stale_pace":
+        setter.assert_called_once()
+        assert rc.flag == "fcy"
+    else:
+        setter.assert_not_called()
+        assert rc.flag == "green"
 
 
 def test_manual_green_cancels_sc_and_cooldown_prevents_chain(monkeypatch):
@@ -552,9 +539,9 @@ def test_manual_green_cancels_sc_and_cooldown_prevents_chain(monkeypatch):
     assert rc.flag == "yellow"
     rc.set_flag("green")
     assert rc.caution is None and rc.caution_lap(4, {}, 1008) is None
-    for t in range(8, 23):
+    for t in range(8, 34):
         feed(t, 180 if t < 11 else 0)
-    assert rc.flag == "vsc" and rc.pace_car_state()["mode"] != "lead", "no second safety car (the cooldown): a car stopped again for 8 s brings the VSC"
+    assert rc.flag == "vsc" and rc.pace_car_state()["mode"] != "lead", "no second safety car (the cooldown): a car stopped again for 20 s brings the VSC"
 
 
 

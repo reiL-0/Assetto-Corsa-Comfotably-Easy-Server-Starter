@@ -427,7 +427,14 @@ def incident_tick(now: float) -> None:
                   if (s := speed_kmh(c)) is not None and (c.get("driver_guid") or "") not in out
                   and i in stamps and 0 <= mono - stamps[i] <= 3}
         rc.neutralization_excluded = {i for i, c in inst.acsp.cars.items() if (c.get("driver_guid") or "") in out}
+        race = (inst.acsp.session or {}).get("session_type") == 3
+        rc.race_t0 = inst.acsp.session_t0 if race else 0.0   # (acServer's own clock: the lights of this race)
+        rc.track_len = inst.acsp.length.metres()
+        radius = rule.get("pit_anchor_m", 10)
+        rc.boxed = {i for i, c in inst.acsp.cars.items() if (v := speed_kmh(c)) is not None and v < 10 and inst.acsp.in_box(c.get("pos"), radius)}
         prop, actions = rc.incident_step(speeds, inst.acsp.field, now, connected=set(inst.acsp.cars))
+        if rc.take_green(inst.acsp.field):
+            _say(rc, SAY["green"], "flag")
         if prop:
             who = ", ".join(_name(inst, c) for c in prop["cars"])
             _say(rc, f"{prop['text']}: {who}" + (" · AMARILLA AUTOMÁTICA" if rc.auto_yellow else ""), "flag")
