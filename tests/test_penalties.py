@@ -514,3 +514,29 @@ def test_flag_sanctions_become_time_penalties_unless_the_drive_through_was_serve
         assert got == [5000, 10000] and all(p.auto_key.startswith("flag:") for p in sess.exec(select(Penalty).where(Penalty.server_id == sid)).all())
         assert [(p.kind, p.value) for p in sess.exec(select(Penalty).where(Penalty.server_id == sid, Penalty.driver_guid == B)).all()] == [("dsq", 0)], "B served his drive-through: only the disqualification"
         assert flag_penalties(sess, league, sid, filename, parsed, 200, 0) == 0, "once"
+
+
+def test_the_systems_own_drive_throughs_never_served_are_capped_seconds_on_the_result():
+    """The orange disc not obeyed and a VSC / FCY drive-through are FlagDues too (2026-11-29 audit: before, one given in the last laps cost nothing); their seconds are capped like every automatic time."""
+    from sqlmodel import select
+
+    from app.models import Championship, Server
+    from app.stewards.auto import flag_penalties, stage_flag_dues
+    sid, filename = _sid_and_file("system-dts.json")
+    parsed = parse_result_file(_result(sid, filename))
+    with Session(engine) as sess:
+        server = sess.get(Server, sid)
+        league = Championship(name="system dts", rulebook={"neutralization": {"max_auto_time_penalty_s": 10}})
+        sess.add(league)
+        sess.flush()
+        server.session = {**(server.session or {}), "rulebook_snapshot": {}, "rulebook_league_id": league.id}
+        sess.add(server)
+        sess.add(ChampionshipEvent(championship_id=league.id, server_id=sid, filename=filename, rulebook_snapshot={"neutralization": {"max_auto_time_penalty_s": 10}}))
+        stage_flag_dues(sess, [dict(server_id=sid, session_key="k", driver_guid=A, kind="meatball", seq=1, seconds=10, ts=100.0),
+                               dict(server_id=sid, session_key="k", driver_guid=B, kind="neutral_dt", seq=1, seconds=25, ts=100.0)])
+        sess.commit()
+        assert flag_penalties(sess, league, sid, filename, parsed, 200, 0) == 2
+        sess.commit()
+        got = {p.driver_guid: (p.value, p.reason) for p in sess.exec(select(Penalty).where(Penalty.server_id == sid)).all()}
+        assert got[A][0] == 10000 and "Disco naranja" in got[A][1]
+        assert got[B][0] == 10000 and "VSC / FCY" in got[B][1], "25 s capped at the rulebook's 10 s"

@@ -1548,6 +1548,24 @@ class RaceControl:
         cars = {c: str(g or "") for c, g in self.audit_guids.items()}
         return {**rule, "made": sorted(c for c, g in cars.items() if g and self._mpit_made(g, rule)), "charged": sorted(c for c, g in cars.items() if g in self.mpit_charged)}   # (slots, not Steam IDs: the hub reads this)
 
+    def _dt_due(self, car: int, kind: str, laps: int, seconds: int) -> None:
+        """A live drive-through (VSC / FCY pace, passing under them, the orange disc not obeyed) that is also written down as a `FlagDue` of `kind`: never served before the chequered flag, it becomes
+        `seconds` on the race result (app/stewards/auto.py flag_penalties, capped like every automatic time). Before, such a drive-through lived only on the car: one given in the last laps cost nothing. Under the lock."""
+        if not any(c == car for book in (self.dt_open, self.flag_dt_open, self.drs_dt_open) for c, _ in book.values()) and not any(p["car_id"] == car for p in self.penalties):
+            self.add_penalty(car, laps)   # (one drive-through on the car at a time, as for the flags: the game has one; a single pass through the pit lane serves every one written down)
+        guid = str(self.audit_guids.get(car) or "")
+        if not guid or not self._is_race():
+            if not guid:
+                log.warning("a %s drive-through of car %s has no driver to write it down: live only", kind, car)
+            return
+        if len(_flag_dues_pending) >= MAX_FLAG_DUES_PENDING:
+            log.error("flags: pending ledger full; the unserved cost of a %s drive-through of car %s is not recorded", kind, car)
+            return
+        n = self.flag_count[(guid, kind)] = self.flag_count.get((guid, kind), 0) + 1
+        key = (self.server_id, self.cuts_session_key, guid, kind, n)
+        _flag_dues_pending[key] = dict(server_id=self.server_id, session_key=self.cuts_session_key, driver_guid=guid, kind=kind, seq=n, seconds=seconds, ts=time.time())
+        self.flag_dt_open[key] = (car, self.clock.time())
+
     def _close_visit(self, car: int) -> None:
         """The pit-lane visit of `car` is over (its hub said it is out, or it completed a lap with no report since): the drive-throughs (cuts, flags, DRS) that came out BEFORE the visit began are served if
         the car never stood still in it. One issued during the visit (too fast in the pit lane) needs another pass; a stop serves nothing and the driver is told. Under the lock."""
@@ -1560,7 +1578,10 @@ class RaceControl:
         if not due:
             return
         self.audit("drive_through_visit", car=car, served=not stopped, stopped=stopped, open=len(due), executed=True)
-        if stopped:
+        if stopped:   # a stop serves no drive-through ... but the orange disc's: the car came in to be repaired, which is what the disc asked
+            for key in [k for b, k in due if b is self.flag_dt_open and k[3] == "meatball"]:
+                del self.flag_dt_open[key]
+                _flag_served.add(key)
             self.flag_new.append({"msg": "dt_stop", "car": car})
             self._bump()
             return
@@ -1677,7 +1698,7 @@ class RaceControl:
         self.audit("flag_offence", flag="meatball", car=car, driver=guid, step="dt", executed=live)
         if not live:
             return
-        self.add_penalty(car, VIOLATION_LAPS)
+        self._dt_due(car, "meatball", VIOLATION_LAPS, 10)   # (10 s on the result if never served, like any flag's unserved drive-through)
         self.flag_new.append({"msg": "offence", "kind": "meatball", "car": car, "seq": 1, "step": 0, "laps": VIOLATION_LAPS})
         self.conduct_add(guid, car)
 
@@ -1909,7 +1930,7 @@ class RaceControl:
                         found.append({**d, "kind": "delta", "speed_kmh": round(speeds.get(car) or 0)})
             active = self.flag in SLOWING and bool(self.pace_kmh)   # (the speed delta runs from the deployment too: only the punishment waits for the grace, `punish_from`)
             # every car is judged by a delta: by sectors when its model has a reference lap, else by its own speed against a virtual car at the limit
-            nolap = {c: s for c, s in samples.items() if c != pc and self.vsc_profiles.get(models.get(c)) is None and self.flag != "vsc"}   # (a VSC is judged by delta only: a car with no reference lap is not sanctioned for its speed; the FCY has no reference laps, its speed is the delta)
+            nolap = {c: s for c, s in samples.items() if c != pc and self.vsc_profiles.get(models.get(c)) is None}   # (a car whose model has no reference lap is judged by its speed against a virtual car at the flag's pace: in a VSC too, so every car is judged and what its screen shows is what counts -- 2026-11-29, owner)
             found += [{**d, "kind": "delta"} for d in self.pacedelta.step(mono, self.vsc_id, active, self.pace_kmh or 0, self.tolerance_kmh, nolap, {c: v for c, v in speeds.items() if c in nolap}, in_pit, punish_from)]
             for t in self.deltajudge.take_trail():
                 self.audit("delta_sector", flag=self.flag, vsc=self.vsc_id, executed=False, **t)   # (one flat event per sector a car finished, with the delta the judge held: a list would be cut by raceaudit's 32 items / 256 nodes)
@@ -1923,7 +1944,7 @@ class RaceControl:
                     self._pen_cars.add((d["car"], d["generation"]))
                     self.violations.append({"car_id": d["car"], "speed_kmh": d["speed_kmh"]})
                     if pen["kind"] == "pits":
-                        self.add_penalty(d["car"], pen["laps"])
+                        self._dt_due(d["car"], "neutral_dt", pen["laps"], pen.get("severe_s") or 10)
                 self._bump()
             for d in severe:
                 key = (d["car"], d["generation"])
@@ -1966,7 +1987,7 @@ class RaceControl:
                         self._pen_cars.add((e[1], e[2]))
                         self.violations.append({"car_id": e[1], "speed_kmh": 0, "kind": "pass"})
                         if pen["kind"] == "pits":
-                            self.add_penalty(e[1], pen["laps"])
+                            self._dt_due(e[1], "neutral_dt", pen["laps"], pen.get("severe_s") or 10)
             if applied:
                 self._bump()
             for decision in out:

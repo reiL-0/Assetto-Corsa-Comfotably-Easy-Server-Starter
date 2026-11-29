@@ -326,7 +326,7 @@ def test_armed_nascar_has_explicit_error(monkeypatch):
         replay(events)
 
 
-def test_a_vsc_never_sanctions_for_speed_only_the_fcy_does_when_there_is_no_reference_lap():
+def test_with_no_reference_lap_a_vsc_and_an_fcy_both_judge_the_speed():
     def run(flag):
         from app.live.field import Field
         field, rc = Field(), control.RaceControl(session_ref={"session_type": 3})
@@ -338,5 +338,5 @@ def test_a_vsc_never_sanctions_for_speed_only_the_fcy_does_when_there_is_no_refe
             field.progress[0] = 1 + t / 10
             rc.pace_tick(field.samples(), {0: 200}, t, 1000 + t)
         return list(rc.violations)
-    assert run("vsc") == [], "a VSC is judged by delta only: nothing for the speed"
+    assert run("vsc") != [], "no reference lap for its model: a VSC judges the delta of its speed, as its screen shows (2026-11-29)"
     assert run("fcy") != [], "the FCY has no reference laps: its speed is its delta"

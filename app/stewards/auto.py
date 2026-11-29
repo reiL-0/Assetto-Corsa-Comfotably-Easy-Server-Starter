@@ -211,7 +211,8 @@ def stage_flag_dues(sess: Session, rows: list[dict], served: set[tuple] = frozen
                                            FlagDue.seq == seq, FlagDue.state == "due").values(state="served"))
 
 
-FLAG_REASONS = {"blue": "No cedió el paso a la bandera azul", "yellow": "Adelantó bajo bandera amarilla", "black": "Ignoró la bandera negra", "mandatory_pit": "No hizo la parada obligatoria"}
+FLAG_REASONS = {"blue": "No cedió el paso a la bandera azul", "yellow": "Adelantó bajo bandera amarilla", "black": "Ignoró la bandera negra", "mandatory_pit": "No hizo la parada obligatoria",
+                "meatball": "Disco naranja: no entró a reparar, drive-through sin cumplir", "neutral_dt": "VSC / FCY: drive-through sin cumplir"}
 
 
 def flag_penalties(sess: Session, c: Championship, server_id: int, filename: str, parsed: dict, finished_at: float, since: float) -> int:
@@ -235,8 +236,10 @@ def flag_penalties(sess: Session, c: Championship, server_id: int, filename: str
                     if due.kind == "black":   # the black flag not obeyed: disqualified
                         sess.add(Penalty(server_id=server_id, filename=filename, driver_guid=due.driver_guid, kind="dsq", value=0, auto_key=key, created_by="auto", reason=FLAG_REASONS["black"]))
                     else:
-                        sess.add(Penalty(server_id=server_id, filename=filename, driver_guid=due.driver_guid, kind="time", value=due.seconds * 1000, auto_key=key, created_by="auto",
-                                         reason=f"{FLAG_REASONS.get(due.kind, due.kind)} (infracción {due.seq})"))
+                        seconds, reason = due.seconds, f"{FLAG_REASONS.get(due.kind, due.kind)} (infracción {due.seq})"
+                        if due.kind in ("meatball", "neutral_dt"):   # (the system's own drive-throughs: capped like every automatic time; the seconds of a flag's ladder are the admin's choice)
+                            seconds, reason = capped_auto_time(seconds, rb.neutralization.max_auto_time_penalty_s, reason)
+                        sess.add(Penalty(server_id=server_id, filename=filename, driver_guid=due.driver_guid, kind="time", value=seconds * 1000, auto_key=key, created_by="auto", reason=reason))
                     _audit_proposal(sess, server_id, "flag_penalty", rb, driver_guid=due.driver_guid, filename=filename, flag=due.kind, seq=due.seq, final_seconds=due.seconds, source="auto")
                     made += 1
             due.state = "applied"
