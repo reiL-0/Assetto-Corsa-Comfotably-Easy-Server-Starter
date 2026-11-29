@@ -155,3 +155,12 @@ def test_a_green_decided_by_another_look_is_never_shown_over_a_stopped_car(monke
     run(feed, 62, 73, {})   # announced
     rc._green_due = True   # (the lap callback's look decided it a moment ago)
     assert feed(73, {1: 0}) is False and rc.flag == "vsc", "a car stopped now: no green"
+
+
+def test_the_timed_green_never_ends_a_vsc_the_director_put_out(monkeypatch):
+    """2026-11-29 staging run: a director's VSC (a reason no judge sees) was taken back by the timed green 16 s later."""
+    rc, feed = race(monkeypatch)
+    feed(0)
+    rc.set_flag("vsc", 60, grace_s=10, now=1001)   # the director's
+    greens = run(feed, 1, 60, {})
+    assert rc.flag == "vsc" and not any(greens) and not [n for n in rc.notices if "TERMINA" in n["text"]], "the track is clear, but it is the director's flag"

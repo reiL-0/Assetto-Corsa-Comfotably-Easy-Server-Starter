@@ -88,7 +88,7 @@ def test_disabled_and_server_selection(monkeypatch):
 def test_pace_judge_and_auto_green_use_real_methods(monkeypatch):
     def feed(rc, field, clock):
         rc.neutralization_rule.update(green_after_laps=1, green_clear_s=1)
-        rc.set_flag("fcy", 100, grace_s=3, now=1000, field=field)
+        rc.set_flag("fcy", 100, grace_s=3, now=1000, field=field, source="incident")
         for tick in range(21):
             t = tick / 2
             clock[0] = t

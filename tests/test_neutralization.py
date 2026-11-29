@@ -276,7 +276,7 @@ def green_race(monkeypatch):
     rc.neutralization_rule = Neutralization(mode="live", green_after_laps=2,
         green_clear_s=2, green_max_extra_laps=1).model_dump()
     field = Mock()
-    rc.set_flag("vsc", 80, now=1000)
+    rc.set_flag("vsc", 80, now=1000, source="incident")
 
     def feed(t, lap=5, speed=80, crossing=False, stale=False, car=1, epoch=1):
         clock[0] = t
@@ -295,7 +295,7 @@ def green_race(monkeypatch):
 @pytest.mark.parametrize("flag", ["vsc", "fcy"])
 def test_green_after_continuous_clear_track_and_countdown(green_race, flag):
     rc, _field, feed = green_race
-    rc.set_flag(flag, 80)
+    rc.set_flag(flag, 80, source="incident")
     for t in range(7):
         assert not feed(t, crossing=True)
     assert [n["text"] for n in rc.notices] == [f"{flag.upper()} TERMINA: verde en 5 s"]
@@ -341,7 +341,7 @@ def test_manual_green_cancels_and_new_neutralization_resets(green_race):
     assert rc._green_go_at == 7
     rc.set_flag("green", field=field)
     assert not feed(3) and rc.flag == "green"
-    rc.set_flag("fcy", 80, field=field)
+    rc.set_flag("fcy", 80, field=field, source="incident")
     for t in range(4, 11):
         assert not feed(t)
     assert feed(11, crossing=True) and rc.flag == "green"
@@ -352,7 +352,7 @@ def test_new_flag_while_active_restarts_clear_timer(green_race):
     for t in range(3):
         feed(t)
     assert rc._green_go_at == 7
-    rc.set_flag("fcy", 80, field=field)
+    rc.set_flag("fcy", 80, field=field, source="incident")
     for t in range(3, 10):
         assert not feed(t)
     assert feed(10, crossing=True) and rc.flag == "green"
@@ -429,7 +429,7 @@ def test_lap_packet_dispatches_existing_auto_green_for_virtual_neutralization(mo
     client = acsp.ACSPClient(4242)
     client.session = {"session_type": 3}
     rc = RaceControl(client.session)
-    rc.set_flag("fcy", 80)
+    rc.set_flag("fcy", 80, source="incident")
     monkeypatch.setattr(live, "state_of", lambda *args, **kw: rc)
     monkeypatch.setattr(live, "on_lap", lambda *args: (rc, []))
     monkeypatch.setattr(live, "on_cuts", lambda *args: None)

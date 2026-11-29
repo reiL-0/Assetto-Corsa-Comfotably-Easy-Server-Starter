@@ -802,7 +802,7 @@ class RaceControl:
         with _lock:
             rule = self.neutralization_rule
             active = (rule.get("mode", "off") != "off" and "neutralization" not in self.auto_off
-                      and self.flag in SLOWING and not self.pace_out
+                      and self.flag in SLOWING and self._neutralization_flag and not self.pace_out   # (only the VSC / FCY the judges brought out: one the director put out -- debris, a reason no judge sees -- is the director's to end; 2026-11-29 staging run)
                       and not self.formation and (self.session_ref or {}).get("session_type") == RACE_TYPE)
             if not active:
                 self._green_clear_since = self._green_last_look = None
