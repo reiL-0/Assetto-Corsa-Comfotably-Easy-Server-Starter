@@ -85,7 +85,9 @@ PACE_CAR_KMH = 120              # km/h the pace car leads at when nobody says ot
 AUTO_MAX_AGE_S = 3.0              # the automatic flags of a screen are not served from a look older than this
 PIT_RECENT = 30.0                # s after its last 'I am in the pit lane' report a car still counts as having been in the pits (caution procedures)
 PITS_OPEN_LAP = 1                 # caution laps (as counted by caution_lap: 0 is the first, partial crossing) after which the pit lane opens by itself: the first full lap is the field lining up
-CAUTION_MIN_LAPS, CAUTION_MAX_LAPS = 3, 6   # laps the pace car leads under a caution before the automatic 'to go' (earliest / latest: if the track is not clear by the last one the director takes over)
+CAUTION_MIN_LAPS, CAUTION_MAX_LAPS = 2, 6   # laps the pace car leads under a caution before the automatic 'to go' (earliest / latest: if the track is not clear by the last one the director takes over). 2 = the shortest caution is 3 laps: crossing 1 the pit lane opens + "two to go", crossing 2 "one to go" (the pace car comes in), crossing 3 the green -- owner 2026-11-30: 5 laps (~500 s on an oval) was too long
+BUNCH_M_PER_CAR = 30.0           # m of line each car takes behind the pace car under a caution ...
+BUNCH_MIN_FRAC = 0.15            # ... and at least this much of a lap: the field is lined up when every running car is within that of the pace car (a car that pitted or spun has to catch the tail before the "one to go")
 SC_INCIDENT_COOLDOWN_S = 120.0     # minimum interval after an automatic SC ends before another can deploy
 START_HOLD_STEP_S: dict[int, float] = {}   # server id -> seconds between the rows of the orderly start (0 / absent = off): what the director chose, kept across sessions (in memory)
 START_HOLD_MOVE_KMH = 5.0          # a car over this speed after the start was armed = the green light went: the rows count from there
@@ -875,8 +877,31 @@ class RaceControl:
             self.set_flag("green", source="neutralization", field=field)
             return True
 
+    def _caution_ready(self, samples, speeds, connected, now: float) -> list[str]:
+        """Why the caution is not ready for the next step of the restart (empty = ready): a car stopped or just involved, a car with no fresh telemetry, a car driving the pit lane (it rejoins
+        at the tail: wait for it), a running car not yet lined up behind the pace car. Without samples (a caller that has none) only the stopped/involved test of track_clear."""
+        if samples is None:
+            st = self.track_clear(speeds, self._pit_seen, now, pace_car=self.pace_car)
+            return (["stopped"] if st.stopped else []) + (["involved"] if st.involved else [])
+        mono = time.monotonic()
+        racing = {c for c in connected if c != self.pace_car and c not in self.boxed and self.on_track(c, samples.get(c))}   # (a car in the garage, on the grid or still loading never blocks)
+        fresh = {c for c, smp in samples.items() if 0 <= mono - smp.stamp <= self.neutralization_rule.get("stale_telemetry_s", 1.5)}
+        st = self.track_clear({c: v for c, v in speeds.items() if c in racing}, self._pit_seen, now, pace_car=self.pace_car, fresh=fresh, strict=True, connected=racing)
+        why = (["stopped"] if st.stopped else []) + (["involved"] if st.involved else []) + (["stale"] if st.missing else [])
+        if any(now - t < PIT_CLEAR and speeds.get(c, 0.0) > STANDING for c, t in self._pit_seen.items() if c != self.pace_car and c in connected):
+            why.append("pit_lane")
+        ref = self.pace_car if self.pace_car is not None and self._pace_leads() else (self.caution.leader if self.caution else None)   # (no pace car leading: the field lines up behind the leader)
+        pace = samples.get(ref) if ref is not None else None
+        if pace is not None:
+            pit = {c for c, t in self._pit_seen.items() if now - t < PIT_CLEAR}
+            cars = [c for c in racing if c not in pit and c != ref]
+            frac = max(BUNCH_MIN_FRAC, BUNCH_M_PER_CAR * len(cars) / self.track_len) if self.track_len else 0.3
+            if any((pace.progress - samples[c].progress) % 1.0 > frac for c in cars):
+                why.append("not_lined_up")
+        return why
+
     @fieldrec.capture(_lock)
-    def caution_lap(self, car: int, speeds: dict[int, float], now: float, connected: set[int] | None = None) -> str | None:
+    def caution_lap(self, car: int, speeds: dict[int, float], now: float, connected: set[int] | None = None, samples=None) -> str | None:
         """A car crossed the line under our caution. Only the pace car's laps count (the leader's when there is no pace car); the first crossing is a part of a lap. -> 'pits' (the first full lap is done: the pit lane opens), 'go' (at least CAUTION_MIN_LAPS
         done and the track is clear: the automatic 'to go', announced as 'two' a lap before: 'two' = "two to go"), 'warn' (CAUTION_MAX_LAPS done and still not clear: said once, from then on the 'to go' is the director's), or None."""
         with _lock:
@@ -892,7 +917,15 @@ class RaceControl:
                     return None
             elif car != c.leader and (connected is None or c.leader in connected):
                 return None   # (the leader left the server: any car crossing counts, or the count would never move)
-            if self.one_more:   # "two to go" was called: this crossing is the "one to go"
+            if self.one_more:   # "two to go" was called: this crossing is the "one to go" -- if the field is ready (the judge of "ready": nobody stopped, in the pit lane, or still catching the line)
+                why = self._caution_ready(samples, speeds, connected if connected is not None else set(speeds), now)
+                self.audit("caution_ready", step="one", laps=self.caution_laps, why=why, executed=not why)
+                if why:
+                    self.caution_laps += 1
+                    if self.caution_laps >= CAUTION_MAX_LAPS:
+                        self.one_more, self.caution_notified = False, True
+                        return "warn"
+                    return None   # (still "two to go": the "one to go" comes at a later crossing)
                 self.one_more = False
                 self.pace_car_in, self.pace_car_pitted, self.blocked_crossings, self.go_armed, self.go_early = True, False, 0, False, 0
                 self._bump()
@@ -900,12 +933,13 @@ class RaceControl:
                 return "one"
             self.caution_laps += 1
             self.audit("caution_lap", car=car, laps=self.caution_laps, speeds=speeds, executed=True)
-            if self.caution_laps == PITS_OPEN_LAP and not c.pits_open:
+            opened = self.caution_laps == PITS_OPEN_LAP and not c.pits_open
+            if opened:
                 c.open_pits()
                 self._bump()
                 log.info("caution lap %s counted (car %s): the pit lane opens", self.caution_laps, car)
-                return "pits"
             if self.caution_laps < CAUTION_MIN_LAPS - 1:
+                return "pits" if opened else None
                 log.info("caution lap %s/%s counted (car %s): too early for the automatic to go", self.caution_laps, CAUTION_MIN_LAPS, car)
                 return None
             status = self.track_clear(speeds, self._pit_seen, now, pace_car=self.pace_car)
@@ -913,13 +947,18 @@ class RaceControl:
             self.audit("caution_clear", laps=self.caution_laps, stopped=stopped, involved=sorted(involved), min_laps=CAUTION_MIN_LAPS, max_laps=CAUTION_MAX_LAPS, executed=False)
             log.info("caution lap %s counted (car %s): stopped=%s recent_involved=%s", self.caution_laps, car, stopped, bool(involved))
             if not stopped and not involved:
-                return "two" if self.caution_laps == CAUTION_MIN_LAPS - 1 else "go"   # ("two to go" a lap before: at the next crossing it becomes the "one to go"; with the track not clear then, it waits for the "go" of a later lap)
-            if self.caution_laps < CAUTION_MIN_LAPS:
-                return None
+                v = "two" if self.caution_laps == CAUTION_MIN_LAPS - 1 else "go"
+                if v == "go" and (why := self._caution_ready(samples, speeds, connected if connected is not None else set(speeds), now)):   # (a "go" is the "one to go" itself: the same judge of "ready")
+                    self.audit("caution_ready", step="go", laps=self.caution_laps, why=why, executed=False)
+                    if self.caution_laps >= CAUTION_MAX_LAPS:
+                        self.caution_notified = True
+                        return "warn"
+                    return "pits" if opened else None
+                return "pits+two" if opened and v == "two" else v   # ("two to go" a lap before: at the next crossing it becomes the "one to go"; with the track not clear then, it waits for the "go" of a later lap)
             if self.caution_laps >= CAUTION_MAX_LAPS:
                 self.caution_notified = True
                 return "warn"
-            return None
+            return "pits" if opened else None
 
     def caution_eta(self) -> dict | None:
         """The race laps (as the leader's counter will read at the crossing) on which the caution's next steps come, for the panel and the pit-lane notice. An estimate: the laps are counted at the
@@ -934,8 +973,8 @@ class RaceControl:
                 return {"pits": None, "two": None, "one": None, "green": nxt, "green_max": nxt}
             if self.caution_notified:   # (the track did not clear in time: the "to go" is the director's, there is no lap to tell)
                 return {"pits": None, "two": None, "one": None, "green": None, "green_max": None}
-            if self.one_more:
-                return {"pits": None, "two": None, "one": nxt, "green": nxt + 1, "green_max": nxt + 1}
+            if self.one_more:   # (the "one to go" may be put off by the judge of "ready", up to the lap where the director takes over)
+                return {"pits": None, "two": None, "one": nxt, "green": nxt + 1, "green_max": max(nxt + 1, at + CAUTION_MAX_LAPS + 1)}
             pits = at + PITS_OPEN_LAP if not self.caution.pits_open else None
             two, one = at + CAUTION_MIN_LAPS - 1, max(at + CAUTION_MIN_LAPS, nxt)   # (the track not clear yet: the "to go" waits for the next clear crossing)
             return {"pits": pits, "two": two if two >= nxt else None, "one": one, "green": one + 1, "green_max": at + CAUTION_MAX_LAPS + 1}

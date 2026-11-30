@@ -657,7 +657,7 @@ def test_automatic_sc_uses_existing_to_go_and_green(monkeypatch):
     assert rc.caution.pace_only
     assert rc.pace_car_state()["mode"] == "wait"
     rc.pace_deploy()
-    assert [rc.caution_lap(4, {}, 1100 + i) for i in range(3)] == [None, None, "two"]
+    assert [rc.caution_lap(4, {}, 1100 + i) for i in range(2)] == [None, "two"]
     rc.restart_plan({0: .5, 1: .4, 2: .3, 3: .2, 4: .6}, 2)
     assert rc.caution_lap(4, {}, 1104) == "one"
     leader = rc.caution.restart[0]
@@ -704,8 +704,8 @@ def test_escalated_sc_starts_own_caution_and_ignores_virtual_green(monkeypatch, 
         assert [rc.caution_lap(4, {0: 0}, 1100 + i) for i in range(7)] == [None] * 6 + ["warn"]
         assert rc.caution_laps == 6 and not rc.pace_car_in
         return
-    # Partial crossing, then two full laps: only now may 'two to go' be called.
-    assert [rc.caution_lap(4, {}, 1100 + i) for i in range(3)] == [None, None, "two"]
+    # Partial crossing, then one full lap: now may 'two to go' be called.
+    assert [rc.caution_lap(4, {}, 1100 + i) for i in range(2)] == [None, "two"]
     rc.restart_plan(field.snapshot(), 2)
     assert rc.caution_lap(4, {}, 1103) == "one"
 
