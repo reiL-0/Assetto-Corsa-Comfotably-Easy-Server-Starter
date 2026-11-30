@@ -373,7 +373,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.telemetry: dict[int, dict] = {}  # car_id -> in-game app sample (own car, ~8 Hz)
         self.session: dict = {}
         self.run_release: dict[str, float] = {}   # guid -> the unix time its single run is let out (app/singlerunlive.py); one per session, kept in memory
-        self.grid_boxes: dict[str, tuple[float, float]] = {}   # driver guid -> (x, z) where the car stood still while the race waited for its lights: its own grid box (an F1 start judges the return to it)
+        self.grid_boxes: dict[str, tuple[float, float, float]] = {}   # driver guid -> (x, y, z) where the car stood still while the race waited for its lights: its own grid box (an F1 start judges the return to it)
         self.grid_restart_pending: tuple[int, float] | None = None   # (session index, deadline) of the RESTART_SESSION the manager sent after an F1 formation: a NEW_SESSION of that index before the deadline is the real start, not a new race (no new formation, the boxes are kept); anything else forgets it
         self.rolling_pending = False   # the race asked for a rolling start and its pace car was not connected at the NEW_SESSION: tried again until the lights (app/racecontrol.py pace_car_check)
         self.session_t0 = 0.0   # wall clock of the start of the session being played (from `elapsed_ms`), to know when a timed race is over
@@ -447,7 +447,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         v, p = event.get("velocity") or (), event.get("pos") or ()
         guid = (self.cars.get(event["car_id"]) or {}).get("driver_guid")
         if guid and len(v) >= 3 and len(p) >= 3 and math.hypot(v[0], v[2]) * 3.6 < GRID_STILL_KMH:
-            self.grid_boxes[str(guid)] = (p[0], p[2])
+            self.grid_boxes[str(guid)] = (p[0], p[1], p[2])
 
     def in_box(self, pos, radius: float) -> bool:
         """Is this position within `radius` metres of a pit box seen this track?"""

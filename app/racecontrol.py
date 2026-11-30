@@ -532,7 +532,7 @@ def _box_distance(inst, car: int) -> float | None:
     """Metres from `car` to its own grid box (learnt while the race waited for its lights), None when either is unknown."""
     info = inst.acsp.cars.get(car) or {}
     box, pos = inst.acsp.grid_boxes.get(str(info.get("driver_guid") or "")), info.get("pos")
-    return math.hypot(pos[0] - box[0], pos[2] - box[1]) if box and pos and len(pos) >= 3 else None
+    return math.hypot(pos[0] - box[0], pos[2] - box[2]) if box and pos and len(pos) >= 3 else None
 
 
 def grid_boxes(inst, rc, speeds: dict[int, float]) -> None:
@@ -564,6 +564,22 @@ def grid_restart(inst, rc, cars: list[int]) -> None:
     rc.audit("grid_restart", cars=cars, executed=True)
 
 
+def _grid_box(server_id: int, inst) -> dict | None:
+    """`grid_box` of the race state: {car id: [x, y, z]} the grid box of every car while an F1 formation with known boxes runs (the lap and the regroup); the hub draws only its own on the
+    asphalt and nobody sees one once the start is given (the restarted session has no formation). None otherwise."""
+    if not (inst and inst.acsp and inst.acsp.grid_boxes):
+        return None
+    rc = state_of(server_id, True, inst.acsp.session)
+    if not (rc and rc.f1_phase() in ("lap", "regroup")):
+        return None
+    out = {}
+    for car, info in inst.acsp.cars.items():
+        box = inst.acsp.grid_boxes.get(str(info.get("driver_guid") or ""))
+        if box:
+            out[str(car)] = [round(v, 2) for v in box]
+    return out or None
+
+
 def _pit_hold(server_id: int, inst) -> dict | None:
     """`pit_hold` of the race state: the cars the knockout qualifying holds in the pits, or the cars standing in their grid box in an F1 regroup (the hub keeps their brakes on). Every route that returns the race state carries it, the same way."""
     from app import knockoutlive, singlerunlive
@@ -591,10 +607,10 @@ def race_state(server_id: int, sess: SessionDep) -> dict:
     hold = _pit_hold(server_id, inst)
     pace_source = (server.session or {}).get("pace_source") or "real"   # (the pace bot reads it to know whether it should be on the server at all)
     if rc:
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, server), "pit_hold": hold, "pace_source": pace_source}
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pace_source": pace_source}
     race = bool(inst) and _sanctioned(inst)   # (nothing has happened yet in this session, but the hub's counter already needs the rule: "CUTS 0/5")
     rule = cut_rule_of(server_id) if race else None
-    return {"pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
+    return {"pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": None, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
                                      "tolerance_kmh": None, "vsc_penalty": None, "violations": [], "exempt": [], "nascar": None, "caution": None, "caution_eta": None, "proposal": None, "auto_yellow": True, "auto_pace": False, "zones": [], "sector_flags": [], "pacecar": None, "pace_steam_id": "", "nascar_next_delay_min": NEXT_SESSION_DELAY // 60}
 
 
