@@ -100,6 +100,10 @@ def find_ai(content: str, track: str, config: str = "", lines: str = "") -> Path
     raise FileNotFoundError(f"no fast_lane.ai + pit_lane.ai for {track}/{config or '-'} (looked in {', '.join(map(str, found)) or 'nowhere: give --lines or --content'})")
 
 
+GRID_GAP_M = 12.0     # metres between two grid slots
+GRID_JOIN_S = 30.0    # a race whose rolling start begins this soon after the session: the pace car leads it from its grid slot (the pole the manager gave it), not from its box
+
+
 class PaceBot:
     """The movement only: `step(dt, mode, kmh)` moves the car along its line; the I/O (server, website) is around it."""
 
@@ -116,6 +120,11 @@ class PaceBot:
         self.path, self.s, self.top, self.parked = "pit", self.box, 0.0, True
         self.lap_s = 0.0   # seconds since the last line crossing
         self.laps = 0
+
+    def grid(self, slot: int, gap: float = GRID_GAP_M):
+        """Its slot on the race grid (the game puts every car there at a race start: 0 = pole, `gap` metres apart, the first one just behind the line), still."""
+        self.path, self.s, self.top, self.parked = "fast", self.fast.total - gap * (slot + 1) - 6.0, 0.0, True
+        self.lap_s, self.laps = 0.0, 0
 
     @property
     def in_pit(self) -> bool:
@@ -220,17 +229,26 @@ class Link:
             self.stop.wait(1.0)
 
 
+def leads_from_grid(bot: PaceBot, mode: str, session_type: int, since: float | None, now: float, slot: int | None) -> bool:
+    """Should the pace car take its grid slot? Only to lead the rolling start of a race that began (while connected) less than GRID_JOIN_S ago, still in its own box, with a known slot.
+    A standing start ('wait') leaves it in the box: on the grid it would be a stopped car on the track."""
+    return (mode == "lead" and session_type == fc.RACE and since is not None and now - since < GRID_JOIN_S and slot is not None
+            and bot.in_pit and bot.parked and bot.s == bot.box)
+
+
 def drive(d, bot: PaceBot, link: Link):
     """Until the server drops us."""
     t = time.monotonic()
-    seen = d.new_sessions
+    seen, since = d.new_sessions, None   # (`since`: when a session began while connected; a bot that joins a race already running never jumps to the grid)
     while link.want and not any(k == "closed" for _, k, _ in d.events):   # (not wanted any more = the session chose a real pace car or none: it leaves the server)
         now = time.monotonic()
         dt, t = now - t, now
         if d.new_sessions != seen:   # a new session: back to the box
-            seen = d.new_sessions
+            seen, since = d.new_sessions, now
             bot.reset()
         mode, kmh = link.cmd
+        if leads_from_grid(bot, mode, d.session_type, since, now, d.grid_slot):   # a rolling start: the game had put the pace car on its grid slot (the manager gave it the pole) -- leading from the box, the field crossed the line before it and the formation was over in 20 s (staging, 2026-11-30)
+            bot.grid(d.grid_slot)
         lap = bot.step(dt, mode, kmh)
         x, y, z, yaw, vel, norm = bot.pose()
         d.set_speed(bot.top)

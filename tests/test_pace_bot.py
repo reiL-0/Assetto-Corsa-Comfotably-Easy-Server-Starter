@@ -286,3 +286,31 @@ def test_find_ai_with_the_csp_required_track_name(tmp_path):
     for bad in ("csp/3898/../..", "../../etc", "a/b", "..", ""):
         with pytest.raises(FileNotFoundError):
             pb.find_ai("", bad, "", str(tmp_path / "lines"))
+
+
+def test_a_rolling_start_is_led_from_the_grid_slot_and_its_first_crossing_is_no_lap(tmp_path):
+    """2026-11-30 staging: leading the rolling start from its box, the pace car was still in the pit lane when the field (on the grid just behind the line) crossed it: the formation ended in 20 s.
+    The game puts every car on its grid slot at a race start; the manager gives the pace car the pole."""
+    bot = make(tmp_path)
+    bot.grid(0)
+    assert bot.path == "fast" and bot.parked and bot.top == 0.0 and bot.s == bot.fast.total - pb.GRID_GAP_M - 6.0, "on the pole, just behind the line, still"
+    bot.grid(2)
+    assert bot.s == bot.fast.total - 3 * pb.GRID_GAP_M - 6.0
+    bot.grid(0)
+    laps = [bot.step(0.1, "lead", 120.0) for _ in range(100)]   # 10 s at the head of the field: it crosses the line (18 m ahead), less than a lap of the 628 m circle
+    assert bot.laps == 1 and not any(laps), "the crossing from the grid starts lap 1: it is no lap"
+    assert not bot.in_pit and bot.top > 0
+
+
+def test_only_a_rolling_start_just_begun_takes_the_pace_car_from_its_box_to_the_grid(tmp_path):
+    bot = make(tmp_path)
+    ok = lambda **k: pb.leads_from_grid(bot, **{"mode": "lead", "session_type": pb.fc.RACE, "since": 100.0, "now": 105.0, "slot": 0, **k})
+    assert ok(), "a race that began 5 s ago asks it to lead: to the pole"
+    assert not ok(mode="wait"), "a standing start: it stays in its box (on the grid it would be a stopped car)"
+    assert not ok(session_type=pb.fc.PRACTICE), "not a race"
+    assert not ok(since=None), "it joined a race already running: never jumps to the grid"
+    assert not ok(now=100.0 + pb.GRID_JOIN_S), "too long after the start"
+    assert not ok(slot=None), "no slot known"
+    bot.step(1.0, "lead", 80.0)
+    bot.step(1.0, "in", 0.0)   # it moved along the pit lane and stopped there: not its box
+    assert bot.in_pit and not ok(), "stopped elsewhere in the pit lane: no jump"
