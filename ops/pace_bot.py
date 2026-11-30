@@ -275,10 +275,12 @@ def load_lines(content: str, track: str, config: str, lines: str, tries: int = 4
 
 
 def wanted(base: str, server: int) -> bool:
-    """Does the session want the bot on this server? Only a clear yes; the website or the manager being out is a no (it does not join a server it cannot be told about)."""
+    """Does the session want the bot on this server? Only a clear yes; the website or the manager being out is a no (it does not join a server it cannot be told about). A server that is not
+    running (hibernated: nobody but the bot for the idle time) is a no too: the bot stays out and never keeps it awake; it joins again once a driver has woken it."""
     try:
         with urllib.request.urlopen(f"{base.rstrip('/')}/api/csp/state?server={server}", timeout=3) as r:
-            return json.loads(r.read()).get("pace_source", "bot") == "bot"
+            st = json.loads(r.read())
+            return st.get("pace_source", "bot") == "bot" and st.get("running", True) is not False
     except Exception:
         return False
 

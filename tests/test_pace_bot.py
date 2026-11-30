@@ -238,6 +238,10 @@ def test_the_bot_is_on_the_server_only_when_the_session_names_it(tmp_path):
         assert not pb.wanted(base, 1), other
     del state["pace_source"]
     assert pb.wanted(base, 1), "an older manager that does not say: the bot was deployed on purpose"
+    state["running"] = False
+    assert not pb.wanted(base, 1), "the server is hibernated: the bot stays out (it would keep it awake)"
+    state["running"] = True
+    assert pb.wanted(base, 1)
     srv.shutdown()
     assert not pb.wanted(base, 1), "the website out: it does not join"
     bot, d = make(tmp_path), type("D", (), {"session_id": 3, "name": "P"})()
