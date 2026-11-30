@@ -407,7 +407,7 @@ def test_http_snapshot_and_configuration(live):
     assert before['nascar'] is None
     assert before['nascar_next_delay_min'] == 10
     assert before.keys() == {'rev', 'ts', 'running', 'flag', 'red_ref', 'pace_kmh', 'penalties', 'vsc_id', 'grace_left',
-                            'tolerance_kmh', 'vsc_penalty', 'notices', 'violations', 'exempt', 'nascar', 'start_hold', 'pit_hold', 'grid_box', 'nascar_armed', 'caution', 'caution_eta', 'cuts', 'cuts_rule', 'drs', 'pit_limit', 'mandatory_pit', 'obligations', 'give_back_reviews', 'proposal', 'auto_yellow', 'auto_pace', 'zones', 'sector_flags', 'pacecar', 'pace_steam_id', 'pace_source', 'nascar_next_delay_min'}
+                            'tolerance_kmh', 'vsc_penalty', 'notices', 'violations', 'exempt', 'nascar', 'start_hold', 'pit_hold', 'grid_box', 'pit_start', 'nascar_armed', 'caution', 'caution_eta', 'cuts', 'cuts_rule', 'drs', 'pit_limit', 'mandatory_pit', 'obligations', 'give_back_reviews', 'proposal', 'auto_yellow', 'auto_pace', 'zones', 'sector_flags', 'pacecar', 'pace_steam_id', 'pace_source', 'nascar_next_delay_min'}
     response = api.post(url, json={'total': 70})
     assert response.status_code == 200
     armed = response.json()
@@ -1140,7 +1140,7 @@ def test_the_f1_rolling_start_follows_the_leader_regroups_behind_the_line_and_gr
         live_rc.FORMATION_MODE.pop(sid, None)
 
 
-def test_the_f1_start_does_not_form_on_a_car_still_moving_or_a_car_not_back_and_never_greens_by_itself(live, monkeypatch):
+def test_the_f1_start_does_not_form_on_a_car_still_moving_or_a_car_not_back_and_goes_on_by_itself_when_the_regroup_runs_out(live, monkeypatch):
     sid, client, rc, t, S = _f1_start(live, monkeypatch)
     try:
         rc.formation_tick({3: S(0.8), 9: S(0.85)}, {3: 80.0, 9: 80.0})
@@ -1151,12 +1151,11 @@ def test_the_f1_start_does_not_form_on_a_car_still_moving_or_a_car_not_back_and_
             assert rc.formation_tick({3: S(0.98), 4: S(0.5)}, {3: 0.0, 4: 0.0}) == [], 'car 4 stands in the middle of the lap: not on the grid'
         assert rc._f1['phase'] == 'regroup'
         t[0] += 80
-        assert rc.formation_tick({3: S(0.98), 4: S(0.5)}, {3: 0.0, 4: 0.0}) == [('late',)], 'told once'
-        t[0] += 60
-        assert rc.formation_tick({3: S(0.98), 4: S(0.5)}, {3: 0.0, 4: 0.0}) == [] and rc.formation and rc.flag == 'yellow', 'the green stays the director\'s'
-        rc.set_flag('green', source='director')
-        assert not rc.formation and rc._f1 is None, 'the director\'s green ends it'
-        assert rc.formation_tick({3: S(0.98)}, {3: 0.0}) == []
+        assert rc.formation_tick({3: S(0.98), 4: S(0.5)}, {3: 0.0, 4: 0.0}) == [('late',)], 'the regroup ran out of time: the start goes on by itself (no director), said once'
+        assert rc._f1['phase'] == 'count' and rc.formation and rc.flag == 'yellow'
+        t[0] += live_rc.F1_GO_DELAY_S + 0.1
+        assert rc.formation_tick({3: S(0.98), 4: S(0.5)}, {3: 0.0, 4: 0.0}) == [('green',)]
+        assert rc.formation_go() and rc.flag == 'green' and not rc.formation
     finally:
         live_rc.FORMATION_MODE.pop(sid, None)
 

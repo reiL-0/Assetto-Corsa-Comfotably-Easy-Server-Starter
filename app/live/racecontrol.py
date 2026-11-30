@@ -101,7 +101,7 @@ F1_LAP_MIN = 0.8                  # a car counts as back on the grid only after 
 F1_GRID_FROM = 0.96               # of the lap: just behind the line (on the grid the progress is negative: -0.02 = 0.98) a car standing from here on is back on the grid
 F1_STILL_KMH, F1_STILL_S = 3.0, 2.0   # standing = under this speed for this long
 F1_GO_DELAY_S = 4.0               # from every car formed to the green
-F1_REGROUP_MAX_S = 90.0           # after the pace car came in: past this the director is told (the green is never automatic on a broken field)
+F1_REGROUP_MAX_S = 90.0           # s of regroup: past this the start goes on by itself (no director): the cars not in place start from the pits (with grid boxes) or the green comes anyway
 BOX_TOL_M = 1.5                   # F1 start with grid boxes: a car that stands further than this from its own box when the field is formed is out of position
 GRID_BOX_PENALTY_S = 5            # ... and that costs this much on the race result (F1: 5 s)
 PACE_ADAPT_HYST_KMH = 3           # the adaptive pace moves only by at least this much
@@ -634,23 +634,28 @@ class RaceControl:
                         f["still"].setdefault(c, now_m)
                     else:
                         f["still"].pop(c, None)
-                formed = bool(present) and all(c in f["still"] and now_m - f["still"][c] >= F1_STILL_S for c in present)   # (never "formed" by an empty field; the late warning still comes)
-                if formed and (self.pace_car_pitted or self.pace_car is None) and self.grid_restart:   # (the grid boxes are known: the real start is acServer's own, by restarting the session)
-                    f["phase"] = "restart"
-                    self.audit("f1_formed", cars=len(present), restart=True, executed=True)
-                    return [("restart", list(present))]
-                if formed and (self.pace_car_pitted or self.pace_car is None):
+                for c in [c for c in f["still"] if c not in present]:   # (a car that left or is in the pits starts its stand again when it is back: never "formed" by an old time)
+                    f["still"].pop(c)
+                formed_cars = [c for c in present if c in f["still"] and now_m - f["still"][c] >= F1_STILL_S]
+                formed = bool(present) and len(formed_cars) == len(present)   # (never "formed" by an empty field)
+                late = now_m - f["t"] > F1_REGROUP_MAX_S   # (the start is automatic: past this it goes on without the cars that are not in place, and a pace car that never came in does not hold it)
+                ready = formed and (self.pace_car_pitted or self.pace_car is None)
+                if ready or late:
+                    if self.grid_restart:   # (the grid boxes are known: the real start is acServer's own, by restarting the session; who is not in place starts from the pits)
+                        f["phase"] = "restart"
+                        pit_start = [c for c in present if c not in formed_cars] + [c for c in field if c in in_pit]
+                        self.audit("f1_formed", cars=len(formed_cars), restart=True, late=late, pit_start=pit_start, executed=True)
+                        return [("restart", formed_cars, pit_start)]
                     f["phase"], f["go_at"] = "count", now_m + F1_GO_DELAY_S
                     step = START_HOLD_STEP_S.get(self.server_id, 0.0)
                     if step > 0:   # (the standing start goes out row by row: the rows count from the green, which is `go_at`)
                         self._hold_id, self._hold_step, self._hold_armed, self._hold_go = self._hold_id + 1, step, now_m, f["go_at"]
                         self.audit("start_hold_armed", id=self._hold_id, step_s=step, executed=True)
+                    if not ready:   # (the time ran out: a car not in place, or the pace car still out)
+                        self.audit("f1_regroup_late", waiting=[c for c in present if c not in formed_cars], pace_in_pits=self.pace_car_pitted, executed=True)
+                        return [("late",)]
                     self.audit("f1_formed", cars=len(present), executed=True)
                     return []
-                if now_m - f["t"] > F1_REGROUP_MAX_S and not f["warned"]:
-                    f["warned"] = True
-                    self.audit("f1_regroup_late", waiting=[c for c in present if c not in f["still"]], pace_in_pits=self.pace_car_pitted, executed=True)
-                    return [("late",)]
                 return []
             if f["phase"] == "count" and now_m >= f["go_at"]:
                 return [("green",)]

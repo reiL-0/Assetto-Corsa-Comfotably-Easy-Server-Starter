@@ -61,8 +61,8 @@ def test_an_f1_start_needs_no_pace_car_judges_each_box_holds_the_cars_in_theirs_
         assert rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0}) == []
         t[0] += 2.5
         acts = rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})
-        assert acts == [("restart", [3, 4])], acts
-        adapter.grid_restart(inst, rc, acts[0][1])
+        assert acts == [("restart", [3, 4], [])], acts
+        adapter.grid_restart(inst, rc, acts[0][1], acts[0][2])
         assert adapter._grid_box(sid, inst) is None, "after the start nobody sees a box"
         assert sent == [acsp.encode_restart_session()] and client.grid_restart_pending and client.grid_restart_pending[0] == 0 and not rc.formation and not rc.grid_held
         dues = [d for d in live_rc.pending_flag_dues() if d["server_id"] == sid and d["kind"] == "grid"]
@@ -104,5 +104,57 @@ def test_a_lost_restart_never_claims_a_later_session(live, monkeypatch):
         client.grid_restart_pending = (0, time.time() + 20)
         client._apply({"type": "new_session", "session_index": 1, "session_type": 3, "elapsed_ms": -60000})
         assert client.grid_restart_pending is None, "another session index is not our restart"
+    finally:
+        live_rc.FORMATION_MODE.pop(sid, None)
+
+
+def test_the_start_is_automatic_the_late_car_and_the_one_in_the_pits_start_from_the_pits(live, monkeypatch):
+    sid, client, sent, rc, t, inst = _formed(live, monkeypatch)
+    S = lambda p: SimpleNamespace(progress=p)
+    G5 = "76561190000000005"
+    client.cars[5] = {"driver_name": "Caro", "driver_guid": G5}
+    rc.audit_guids[5] = G5
+    try:
+        adapter.rolling_start(rc, client.cars)
+        rc.formation_tick({3: S(0.8), 4: S(0.5), 5: S(0.6)}, {3: 80.0, 4: 80.0, 5: 80.0})
+        client.cars[3].update(pos=[0.0, 0.0, 0.0])
+        adapter.grid_boxes(inst, rc, {3: 0.0})
+        rc.report_pit(5, True)   # car 5 went back to the pits
+        for _ in range(40):
+            t[0] += 3
+            rc.report_pit(5, True)
+            acts = rc.formation_tick({3: S(0.98), 4: S(0.6), 5: S(0.6)}, {3: 0.0, 4: 90.0, 5: 0.0})
+            if acts:
+                break
+        assert acts == [("restart", [3], [4, 5])], ("no director: past the regroup time the start goes on; the late car and the one in the pits start from the pits", acts)
+        adapter.grid_restart(inst, rc, acts[0][1], acts[0][2])
+        assert sent == [acsp.encode_restart_session()] and client.grid_pit_start == {G4, G5}
+        assert not [d for d in live_rc.pending_flag_dues() if d["server_id"] == sid and d["kind"] == "grid"], "a car that starts from the pits is not judged on its box"
+        client._apply({"type": "new_session", "session_index": 0, "session_type": 3, "elapsed_ms": -60000})
+        client.session_t0 = time.time() + 60
+        assert adapter._pit_start(sid, inst) == [4, 5], "while the restarted race waits for its lights, their hubs send them to the pits"
+        client.session_t0 = time.time() - 1
+        assert adapter._pit_start(sid, inst) is None, "after the lights: nothing"
+    finally:
+        live_rc.FORMATION_MODE.pop(sid, None)
+        live_rc.acknowledge_flag([d for d in live_rc.pending_flag_dues() if d["server_id"] == sid], set())
+
+
+def test_a_car_that_goes_to_the_pits_and_comes_back_stands_again_before_it_counts(live, monkeypatch):
+    sid, client, sent, rc, t, inst = _formed(live, monkeypatch)
+    monkeypatch.setattr(rc.clock, "time", lambda: t[0])   # (the pit reports age on the wall clock)
+    S = lambda p: SimpleNamespace(progress=p)
+    try:
+        adapter.rolling_start(rc, client.cars)
+        rc.formation_tick({3: S(0.8), 4: S(0.8)}, {3: 80.0, 4: 80.0})
+        adapter.grid_boxes(inst, rc, {3: 0.0, 4: 0.0})
+        rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})   # both stand
+        rc.report_pit(4, True)
+        t[0] += 1
+        rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})   # car 4 in the pits: its stand is forgotten
+        t[0] += 7   # (its pit report is old now: back on the grid, standing)
+        assert rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0}) == [], "back from the pits it must stand again before it counts as formed"
+        t[0] += 2.1
+        assert rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})[0][0] == "restart"
     finally:
         live_rc.FORMATION_MODE.pop(sid, None)

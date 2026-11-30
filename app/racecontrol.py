@@ -477,11 +477,11 @@ def autoflags_tick(now: float) -> None:
         grid_boxes(inst, rc, speeds)
         for act in rc.formation_tick(samples, speeds):   # (an F1 rolling start: regroup on the grid, then the green; a NASCAR one returns nothing)
             if act[0] == "restart":
-                grid_restart(inst, rc, act[1])
+                grid_restart(inst, rc, act[1], act[2])
             elif act[0] == "regroup":
                 _say(rc, "VUELTA DE FORMACIÓN COMPLETA: REAGRÚPATE EN LA PARRILLA", "flag")
             elif act[0] == "late":
-                _say(rc, "El reagrupado no se completó: la bandera verde es manual", "flag")
+                _say(rc, "SALIDA: no se espera más a los rezagados", "flag")
             elif act[0] == "green" and rc.formation_go():
                 _say(rc, SAY["green"], "flag")
         rc.pace_adapt(samples, inst.acsp.length.metres())
@@ -546,11 +546,17 @@ def grid_boxes(inst, rc, speeds: dict[int, float]) -> None:
     rc.grid_held = {c for c, v in speeds.items() if v < live_rc.F1_STILL_KMH and (d := _box_distance(inst, c)) is not None and d <= live_rc.BOX_TOL_M}
 
 
-def grid_restart(inst, rc, cars: list[int]) -> None:
-    """The F1 field stands on the grid: every car further than BOX_TOL_M from its own box gets GRID_BOX_PENALTY_S, then the race is restarted so the start is acServer's own (its lights, its grid). Once."""
+def grid_restart(inst, rc, cars: list[int], pit_start: list[int] = ()) -> None:
+    """The F1 field stands on the grid (or the regroup ran out of time): every car further than BOX_TOL_M from its own box gets GRID_BOX_PENALTY_S, the cars not in place or in the pits
+    start from the pits (their hub sends them there before the lights: `pit_start` of the race state), then the race is restarted so the start is acServer's own (its lights, its grid). Once."""
     from app.live import racecontrol as live_rc
     if not rc.grid_restart_done():
         return
+    for car in pit_start:
+        guid = str((inst.acsp.cars.get(car) or {}).get("driver_guid") or "")
+        if guid:
+            inst.acsp.grid_pit_start.add(guid)
+            _say(rc, "SALIDA DESDE BOXES: no estabas en tu cajón a tiempo", "race", car)
     for car in cars:
         d = _box_distance(inst, car)
         if d is None:
@@ -580,6 +586,14 @@ def _grid_box(server_id: int, inst) -> dict | None:
     return out or None
 
 
+def _pit_start(server_id: int, inst) -> list[int] | None:
+    """`pit_start` of the race state: the car ids that start from the pits after the F1 formation, while the restarted race waits for its lights (their hub sends them to the pits once). None otherwise."""
+    a = inst.acsp if inst else None
+    if not (a and a.grid_pit_start and (a.session or {}).get("session_type") == 3 and time.time() < a.session_t0 and not a.grid_restart_pending):
+        return None
+    return sorted(c for c, info in a.cars.items() if str(info.get("driver_guid") or "") in a.grid_pit_start) or None
+
+
 def _pit_hold(server_id: int, inst) -> dict | None:
     """`pit_hold` of the race state: the cars the knockout qualifying holds in the pits, or the cars standing in their grid box in an F1 regroup (the hub keeps their brakes on). Every route that returns the race state carries it, the same way."""
     from app import knockoutlive, singlerunlive
@@ -607,10 +621,10 @@ def race_state(server_id: int, sess: SessionDep) -> dict:
     hold = _pit_hold(server_id, inst)
     pace_source = (server.session or {}).get("pace_source") or "real"   # (the pace bot reads it to know whether it should be on the server at all)
     if rc:
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pace_source": pace_source}
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst), "pace_source": pace_source}
     race = bool(inst) and _sanctioned(inst)   # (nothing has happened yet in this session, but the hub's counter already needs the rule: "CUTS 0/5")
     rule = cut_rule_of(server_id) if race else None
-    return {"pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": None, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
+    return {"pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": None, "pit_start": None, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
                                      "tolerance_kmh": None, "vsc_penalty": None, "violations": [], "exempt": [], "nascar": None, "caution": None, "caution_eta": None, "proposal": None, "auto_yellow": True, "auto_pace": False, "zones": [], "sector_flags": [], "pacecar": None, "pace_steam_id": "", "nascar_next_delay_min": NEXT_SESSION_DELAY // 60}
 
 
@@ -1055,7 +1069,7 @@ def configure_nascar(server_id: int, body: NascarIn, sess: SessionDep) -> dict:
         _remember_nascar(sess, server_id, inst, remembered)
         if (inst.acsp.session or {}).get("session_type") == RACE_TYPE:   # a race began while this was being saved: its engine was armed from the OLD memory, so arm it now
             return configure_nascar(server_id, body, sess)
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}   # (the wait after the finish, next_delay_min, is a live engine's: it is set when the race has started)
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst)}   # (the wait after the finish, next_delay_min, is a live engine's: it is set when the race has started)
     try:
         actions = rc.configure_nascar(body.total, body.stages, shares, body.next_delay_min)
     except ValueError as e:
@@ -1067,9 +1081,9 @@ def configure_nascar(server_id: int, body: NascarIn, sess: SessionDep) -> dict:
     elif not rc.nascar.fixed_ends:
         remembered = {"total": rc.nascar.total, "shares": list(rc.nascar.shares)}
     else:
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst)}
     _remember_nascar(sess, server_id, inst, remembered)
-    return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}
+    return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst)}
 
 
 def disarm_when_stopped(server_id: int, was) -> None:
