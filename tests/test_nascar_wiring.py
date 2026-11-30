@@ -887,7 +887,7 @@ def test_alone_on_the_track_the_pace_car_arriving_in_the_pits_brings_the_green(l
     assert rc.flag == 'green' and rc.pace_car_state()['mode'] == 'in'
 
 
-def test_a_caution_ends_by_itself_after_the_pace_cars_third_lap_when_the_track_is_clear_and_asks_the_director_after_six(live, monkeypatch):
+def test_a_caution_restarts_after_the_pace_cars_second_lap_when_the_track_is_clear_and_asks_the_director_after_six(live, monkeypatch):
     sid, client, _ = live
     monkeypatch.setattr(client, '_record', lambda e: None)
     from app.stewards import engine
@@ -919,11 +919,11 @@ def test_a_caution_ends_by_itself_after_the_pace_cars_third_lap_when_the_track_i
     rc.pace_deploy(field=client.field)
     assert rc.caution_laps == -1 and not rc.caution_notified, 'a new caution starts the count again'
     client.cars[4]['velocity'] = [30.0, 0.0, 0.0]   # moving: the track is clear
-    lap(9); lap(9); lap(9)
-    assert not rc.pace_car_in and rc.one_more and rc.caution_laps == 2, 'two laps counted and clear: the "two to go" came out by itself'
+    lap(9); lap(9)
+    assert not rc.pace_car_in and rc.one_more and rc.caution_laps == 1, 'one lap counted and clear: the "two to go" came out by itself'
     assert any(m.startswith('DOS PARA VERDE') for m in [n['text'] for n in rc.snapshot()['notices']])
     lap(9)
-    assert rc.pace_car_in and not rc.one_more and rc.caution_laps == 2, 'a lap later it is the "one to go"'
+    assert rc.pace_car_in and not rc.one_more and rc.caution_laps == 1, 'a lap later it is the "one to go"'
 
 
 def test_two_to_go_keeps_the_pace_car_leading_one_more_lap_then_it_is_a_one_to_go(live, monkeypatch):
@@ -1381,15 +1381,18 @@ def test_a_stage_break_opens_the_pits_and_says_the_lap_where_the_green_comes(liv
     adapter.nascar_actions(sid, state, actions, 3)
     texts = _break_notices(rc)
     assert rc.caution.pits_open and 'BOXES ABIERTOS: aprovecha para parar' in texts and 'BOXES CERRADOS: solo con permiso del director' not in texts
-    assert 'REINICIO: bandera verde en la vuelta 26' in texts
+    assert 'REINICIO: bandera verde en la vuelta 25' in texts
     go_at = None
     for lap in range(21, 30):   # the automatic "to go" comes where the notice counted on: the green is the crossing after it
         if lap > 21:
             live_rc.on_lap(sid, lap, 3)
-        if rc.caution_lap(3, {3: 200.0, 4: 200.0, 5: 200.0}, 1000.0 + lap, {3, 4, 5}) == 'go':
+        verdict = rc.caution_lap(3, {3: 200.0, 4: 200.0, 5: 200.0}, 1000.0 + lap, {3, 4, 5})
+        if verdict == 'two':
+            rc.restart_plan(client.field.snapshot(), 2)
+        elif verdict == 'one':
             go_at = lap
             break
-    assert go_at == 26 - 2
+    assert go_at == 25 - 2
     rc.caution.pit_enter(4)
     assert rc.caution.pit_breakers() == [], 'nobody is judged for entering the pits of a stage break'
 
@@ -1402,9 +1405,17 @@ def test_a_stage_break_that_comes_out_in_mid_lap_counts_the_lap_it_is_in(live):
     live_rc.on_lap(sid, 18, 3)
     assert _client('steward').post(f'{V}/servers/{sid}/race-control', json={'flag': 'yellow'}).status_code == 200   # within the last 10 laps of the stage
     texts = _break_notices(rc)
-    assert rc.nascar.phase == 'break' and rc.caution.pits_open and 'REINICIO: bandera verde en la vuelta 24' in texts
-    go_at = next(lap for lap in range(19, 30) if (live_rc.on_lap(sid, lap, 3), rc.caution_lap(3, {3: 200.0, 4: 200.0, 5: 200.0}, 1000.0 + lap, {3, 4, 5}))[1] == 'go')
-    assert go_at == 24 - 2
+    assert rc.nascar.phase == 'break' and rc.caution.pits_open and 'REINICIO: bandera verde en la vuelta 23' in texts
+    go_at = None
+    for lap in range(19, 30):
+        live_rc.on_lap(sid, lap, 3)
+        verdict = rc.caution_lap(3, {3: 200.0, 4: 200.0, 5: 200.0}, 1000.0 + lap, {3, 4, 5})
+        if verdict == 'two':
+            rc.restart_plan(client.field.snapshot(), 2)
+        elif verdict == 'one':
+            go_at = lap
+            break
+    assert go_at == 23 - 2
 
 
 def test_a_stage_break_behind_a_pace_car_opens_the_pits_but_does_not_promise_a_lap(live):
@@ -1432,11 +1443,12 @@ def test_the_pits_of_an_incident_caution_open_by_themselves_after_the_first_full
     assert rc.caution_lap(3, speeds, 1000.0, cars) is None, 'the first crossing is only part of a lap'
     rc.caution.pit_enter(4)
     assert rc.caution.pit_breakers() == [4], 'closed until then'
-    assert rc.caution_lap(3, speeds, 1090.0, cars) == 'pits'
+    assert rc.caution_lap(3, speeds, 1090.0, cars) == 'pits+two'
+    rc.restart_plan(client.field.snapshot(), 2)
     rc.caution.pit_enter(5)
     assert rc.caution.pits_open and rc.caution.pit_breakers() == []
     assert rc.caution_eta()['pits'] is None, 'the pit lane is open: no lap to announce'
-    assert rc.caution_lap(3, speeds, 1180.0, cars) == 'two' and rc.caution_laps == 2, 'then the lap count goes on: the automatic "two to go" comes a lap before the "one to go"'
+    assert rc.caution_lap(3, speeds, 1180.0, cars) == 'one' and rc.caution_laps == 1, 'the automatic two to go becomes one to go on the next crossing'
 
 
 def test_the_order_at_the_end_of_each_stage_is_written_down_and_becomes_the_races_own_file_when_the_session_ends(live, monkeypatch):
@@ -1523,9 +1535,9 @@ def test_the_caution_eta_tells_the_lap_of_each_step(live):
     assert rc.caution_eta() is None, 'no caution of ours'
     rc.set_flag('yellow', field=client.field)
     L = rc.nascar.laps
-    assert rc.caution_eta() == {'pits': L + 2, 'two': L + 3, 'one': L + 4, 'green': L + 5, 'green_max': L + 8}
+    assert rc.caution_eta() == {'pits': L + 2, 'two': L + 2, 'one': L + 3, 'green': L + 4, 'green_max': L + 8}
     rc.restart_plan(client.field.snapshot(), 2)
-    assert rc.caution_eta() == {'pits': None, 'two': None, 'one': L + 1, 'green': L + 2, 'green_max': L + 2}, 'two to go called: the next crossing is the one to go'
+    assert rc.caution_eta() == {'pits': None, 'two': None, 'one': L + 1, 'green': L + 2, 'green_max': L + 8}, 'two to go called: the next crossing is the one to go (put off while the field is not ready, up to the lap where the director takes over)'
     rc.restart_plan(client.field.snapshot(), 1)
     assert rc.caution_eta() == {'pits': None, 'two': None, 'one': None, 'green': L + 1, 'green_max': L + 1}
     rc.set_flag('green', field=client.field)

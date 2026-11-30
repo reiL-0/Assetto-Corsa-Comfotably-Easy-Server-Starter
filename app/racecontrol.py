@@ -1580,19 +1580,19 @@ def auto_caution(server_id: int, rc, car: int) -> None:
         return
     speeds = {i: v for i, c in inst.acsp.cars.items() if (v := speed_kmh(c)) is not None}
     with _lock:   # (the decision and the restart as one step: a director's 'to go' cannot slip in between and be overwritten)
-        verdict = rc.caution_lap(car, speeds, time.time(), set(inst.acsp.cars))
+        verdict = rc.caution_lap(car, speeds, time.time(), set(inst.acsp.cars), inst.acsp.field.samples())
+        if verdict in ("pits", "pits+two"):
+            _say(rc, PITS_OPEN, "flag", hold="pits")
         if verdict == "go":
             try:
                 _restart(inst, rc, 1)
             except HTTPException:
                 pass   # (the caution ended in between: nothing to restart)
-        elif verdict == "two":
+        elif verdict in ("two", "pits+two"):
             try:
                 _restart(inst, rc, 2)
             except HTTPException:
                 pass   # (the caution ended in between: nothing to announce)
-        elif verdict == "pits":
-            _say(rc, PITS_OPEN, "flag", hold="pits")
         elif verdict == "one":
             _say(rc, "UNA PARA VERDE", "flag", hold="togo")
         elif verdict == "warn":

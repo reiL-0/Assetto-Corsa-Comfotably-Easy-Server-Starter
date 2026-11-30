@@ -25,7 +25,7 @@ def test_nascar_characterization_preserves_clearance_and_audit(speeds, pits, con
     rc.flag = "yellow"
     rc.caution = Caution({1: 5.2}, 0)
     rc.caution.pits_open = True
-    rc.caution_laps = 1
+    rc.caution_laps = 0
     rc.pace_car, rc.pace_out = 9, True   # (deployed: its crossings count)
     rc._pit_seen = pits
     rc.watch.involved = contacts
@@ -34,8 +34,8 @@ def test_nascar_characterization_preserves_clearance_and_audit(speeds, pits, con
     assert (result.stopped, result.involved, result.clear) == (stopped, involved, not stopped and not involved)
     assert rc.caution_lap(9, speeds, 100) == verdict
     assert rc.audit.call_args_list[0].args == ("caution_lap",)
-    rc.audit.assert_any_call("caution_clear", laps=2, stopped=stopped, involved=sorted(involved),
-                             min_laps=3, max_laps=6, executed=False)
+    rc.audit.assert_any_call("caution_clear", laps=1, stopped=stopped, involved=sorted(involved),
+                             min_laps=2, max_laps=6, executed=False)
     assert rc.audit.call_count == 2
 
 
@@ -289,3 +289,34 @@ def test_shadow_green_does_not_warn_after_its_simulated_finish(virtual):
         feed(t, lap=5 + t // 2, crossing=t % 2 == 0)
     assert [d["op"] for d in rc.autoflags.log] == ["ending", "green"]
     assert not rc._green_warned
+
+
+def test_the_one_to_go_waits_for_the_field_to_be_ready():
+    """2026-11-30 owner: cautions were too long (5 laps) and nothing judged 'all is ready'. The shortest caution is 3 laps now, and the 'one to go' waits
+    for a field that is lined up behind the pace car, with nobody driving the pit lane (a car that pitted or spun catches the tail first)."""
+    import time as _t
+    rc = RaceControl()
+    rc.flag, rc.track_len = "yellow", 1000.0
+    rc.caution = Caution({1: 5.0, 2: 4.98}, 0)
+    rc.caution.pits_open = True
+    rc.pace_car, rc.pace_out, rc.one_more, rc.caution_laps = 9, True, True, 1
+    mono = _t.monotonic()
+    def samples(p2):
+        return {9: Sample(0.50, 0, 0, mono, 0.0, None), 1: Sample(0.48, 0, 0, mono, 0.0, None), 2: Sample(p2, 0, 0, mono, 0.0, None)}
+    for c in (1, 2):
+        rc._moved[c] = (0, 0)
+    speeds = {1: 120.0, 2: 160.0, 9: 120.0}
+    assert rc.caution_lap(9, speeds, 100, {1, 2, 9}, samples(0.10)) is None, "car 2 is 0.4 lap behind the pace car: not lined up, still two to go"
+    assert rc.one_more and rc.caution_laps == 2 and not rc.pace_car_in
+    rc._pit_seen = {2: 199.0}
+    assert rc.caution_lap(9, speeds, 200, {1, 2, 9}, samples(0.46)) is None, "car 2 driving the pit lane: it rejoins at the tail, wait for it"
+    rc._pit_seen = {}
+    assert rc.caution_lap(9, speeds, 300, {1, 2, 9}, samples(0.46)) == "one", "lined up, pit lane empty: the one to go"
+    assert rc.pace_car_in and not rc.one_more
+    rc2 = RaceControl()
+    rc2.flag, rc2.track_len, rc2.caution = "yellow", 1000.0, Caution({1: 5.0}, 0)
+    rc2.pace_car, rc2.pace_out, rc2.one_more, rc2.caution_laps = 9, True, True, 1
+    rc2._moved[1] = (0, 0)
+    far = {9: Sample(0.5, 0, 0, mono, 0.0, None), 1: Sample(0.0, 0, 0, mono, 0.0, None)}
+    out = [rc2.caution_lap(9, {1: 120.0, 9: 120.0}, 100 + i, {1, 9}, far) for i in range(5)]
+    assert out == [None, None, None, None, "warn"], "never ready: at the sixth lap the director is told"
