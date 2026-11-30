@@ -388,6 +388,15 @@ def pace_car_check() -> None:
             rc.set_pace_car(slot_of(inst.acsp.cars, want), getattr(inst, "pace_kmh", None) or PACE_CAR_KMH, want)   # (the session's speed, 120 when it says none)
         if rc and rc.pace_guid:
             rc.follow_pace_driver(slot_of(inst.acsp.cars, rc.pace_guid))
+        if getattr(inst.acsp, "rolling_pending", False):   # the race began without its pace car (it connected late, e.g. the bot reconnecting after a restart)
+            a = inst.acsp
+            lights = max(a.session_t0, a.session_started + ((a.session or {}).get("wait_time") or 0))   # (acServer's clock puts the lights after the wait; the wait itself if a clock read said 0)
+            if rc is None or time.time() >= lights:   # (the lights are out: the standing start stands)
+                inst.acsp.rolling_pending = False
+                log.info("server %s: the pace car did not arrive before the lights, standing start", inst.server_id)
+            elif rolling_start(rc, inst.acsp.cars):
+                inst.acsp.rolling_pending = False
+                log.info("server %s: the pace car arrived after the race began, rolling start", inst.server_id)
 
 
 _NR: dict = {"t": -1e9, "guids": frozenset()}
@@ -1555,11 +1564,13 @@ def call_restart(server_id: int, body: RestartIn, sess: SessionDep) -> dict:
     return _restart(inst, rc, body.to_go)
 
 
-def rolling_start(rc, cars: dict) -> None:
-    """A NASCAR race begins with its pace car connected: the rolling start (one formation lap behind it, then the 'one to go'). Without it the standing start goes on."""
+def rolling_start(rc, cars: dict) -> bool:
+    """A NASCAR race begins with its pace car connected: the rolling start (one formation lap behind it, then the 'one to go'). Without it the standing start goes on. True = the formation began."""
     rc.follow_pace_driver(slot_of(cars, rc.pace_guid))   # (he may have connected since the last check)
     if rc.pace_car is not None and rc.start_formation():
         _say(rc, "ROLLING START: una vuelta de formación detrás del pace car", "flag")
+        return True
+    return False
 
 
 def auto_caution(server_id: int, rc, car: int) -> None:

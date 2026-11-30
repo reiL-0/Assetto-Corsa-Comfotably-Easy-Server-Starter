@@ -372,6 +372,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.telemetry: dict[int, dict] = {}  # car_id -> in-game app sample (own car, ~8 Hz)
         self.session: dict = {}
         self.run_release: dict[str, float] = {}   # guid -> the unix time its single run is let out (app/singlerunlive.py); one per session, kept in memory
+        self.rolling_pending = False   # the race asked for a rolling start and its pace car was not connected at the NEW_SESSION: tried again until the lights (app/racecontrol.py pace_car_check)
         self.session_t0 = 0.0   # wall clock of the start of the session being played (from `elapsed_ms`), to know when a timed race is over
         self.session_started = 0.0   # when the manager saw this session BEGIN (its NEW_SESSION): `session_t0` is the green flag of a race, which comes after the wait and so lies in the future during it
         self.winner_done = False   # the winner of this race has been announced
@@ -466,6 +467,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                         self.info_at, self.info_elapsed_ms = time.time(), event.get("elapsed_ms") or 0
                 else:
                     self.session = event
+                    self.rolling_pending = False   # (a rolling start this race wanted but could not begin: set below)
                     for car in self.cars.values():   # (the speed and place of the session that ended are not this one's: a restarted race must not see its grid as cars that were racing)
                         car.pop("velocity", None); car.pop("pos", None)
                     if (key := (event.get("track"), event.get("track_config"))) != self._anchor_track:
@@ -491,10 +493,10 @@ class ACSPClient(asyncio.DatagramProtocol):
                         log.warning("NASCAR preset could not arm server %s: %s", self.server_id, e)
                     else:
                         from app.racecontrol import rolling_start
-                        rolling_start(rc, self.cars)
+                        self.rolling_pending = not rolling_start(rc, self.cars) and rc.pace_car is None   # (only for a missing pace car: pace_car_check starts it if he connects before the lights)
                 elif rolling and rc is not None:
                     from app.racecontrol import rolling_start
-                    rolling_start(rc, self.cars)
+                    self.rolling_pending = not rolling_start(rc, self.cars) and rc.pace_car is None
             if event.get("session_type") != 1 and (t == "new_session" or self.board.has_kept()):   # qualify / race (also when found already running): what the practice kept is over
                 from app import practicekeep
                 practicekeep.clear(self.server_id)

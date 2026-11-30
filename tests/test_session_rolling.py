@@ -115,3 +115,28 @@ def test_start_and_adopt_know_the_style_before_the_first_udp_event(session_event
     asyncio.run(scenario())
     assert seen == [('f1', 'f1', ('practice',))], seen   # (rolling and cuts_off: what the first new_session needs)
     live_rc.FORMATION_MODE.pop(sid, None)
+
+
+@pytest.mark.parametrize('before_lights', [True, False])
+def test_a_pace_car_that_connects_after_the_race_began_still_gets_the_rolling_start_before_the_lights(session_events, monkeypatch, before_lights):
+    """2026-11-29: the pace bot reconnected 14 s after the NASCAR race session began (90 s before the lights): the rolling start was decided only at the NEW_SESSION and never came."""
+    import time
+    from types import SimpleNamespace
+    from app import racecontrol as adapter
+    sid, client, _ = session_events
+    monkeypatch.setattr(adapter.supervisor, 'live', lambda: [SimpleNamespace(server_id=sid, acsp=client)])
+    client.cars[3] = {'driver_name': 'A'}
+    _apply(sid, rolling='nascar', pace_steam_id='76561198000000009')
+    live_rc.state_of(sid, True, client.session, create=True).set_pace_car(None, 120, '76561198000000009')   # (named, not connected)
+    client._apply({'type': 'new_session', 'session_index': 2, 'session_type': 3, 'wait_time': 90, 'elapsed_ms': -90000})
+    rc = live_rc.state_of(sid, True, client.session)
+    assert rc is not None and not rc.formation and client.rolling_pending, 'no pace car at the start: waiting for him'
+    if not before_lights:
+        client.session_t0, client.session_started = time.time() - 1, time.time() - 91   # (the session began 91 s ago: the lights went out a second ago)
+    client.cars[9] = {'driver_name': 'Safety Car', 'driver_guid': '76561198000000009'}   # he connects late
+    adapter.pace_car_check()
+    assert rc.pace_car == 9 and rc.formation == before_lights and not client.rolling_pending
+    assert rc.flag == ('yellow' if before_lights else 'green')
+    adapter.pace_car_check()   # (once: a later look never starts it again)
+    assert rc.formation == before_lights
+    live_rc.FORMATION_MODE.pop(sid, None)
