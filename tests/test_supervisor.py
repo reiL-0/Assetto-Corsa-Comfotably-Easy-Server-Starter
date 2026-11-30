@@ -39,12 +39,14 @@ def test_idle_instance_is_stopped_but_one_with_cars_is_not(tmp_path, monkeypatch
         settings, "acserver_cmd", f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
     )
     monkeypatch.setattr(settings, "idle_stop_seconds", 1)
+    monkeypatch.setattr(settings, "pace_bot_steam_id", "76561198000000100")
     monkeypatch.setattr(supervisor, "IDLE_POLL", 0.1)
 
     async def scenario():
         busy = await supervisor.start(97, tmp_path)
         idle = await supervisor.start(98, tmp_path)
         idle.acsp = acsp.ACSPClient(0)
+        idle.acsp.cars[5] = {"car_id": 5, "driver_guid": "76561198000000100"}   # the pace bot alone: nobody
         busy.acsp = acsp.ACSPClient(0)
         busy.acsp.cars[0] = {"car_id": 0}
         try:

@@ -256,8 +256,8 @@ class Instance:
         last_active = time.time()
         while self.running:
             await asyncio.sleep(IDLE_POLL)
-            # no ACSP socket = can't tell, so never counts as idle
-            if not self.acsp or self.acsp.cars:
+            # no ACSP socket = can't tell, so never counts as idle; the pace bot alone is nobody (ops/pace_bot.py): with only it on the server the server hibernates, and the bot stays away while it is stopped
+            if not self.acsp or any(not (settings.pace_bot_steam_id and str(c.get("driver_guid") or "") == settings.pace_bot_steam_id) for c in self.acsp.cars.values()):
                 last_active = time.time()
             elif time.time() - last_active > settings.idle_stop_seconds:
                 was = self.nascar_config
