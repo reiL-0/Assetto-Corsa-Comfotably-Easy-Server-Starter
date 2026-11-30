@@ -62,6 +62,7 @@ COLLISION_WITH_ENV = 11
 
 SESSION_LAPS_MAX = 20000   # laps kept per session: 30 cars x 600 laps; a longer session simply stops adding (the result the manager would write is for a race, never this long)
 TRAIL = 50  # position samples kept per car (~10 s at the 5 Hz asked for)
+GRID_STILL_KMH = 1.0   # a car under this speed while a race waits for its lights stands in its grid box
 ANCHOR_KMH, ANCHOR_SAME_M, ANCHOR_MAX = 2.0, 3.0, 128   # a joining car standing under 2 km/h is in its box; boxes 3 m apart are the same one; at most 128 per track
 SWEEP_S = 10  # s between the questions "who is in this slot?" to the cars we think are connected (see `sweep`)
 POS_INTERVAL_MS = 200  # car positions to ask the server for (5 Hz is plenty for a map)
@@ -372,6 +373,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.telemetry: dict[int, dict] = {}  # car_id -> in-game app sample (own car, ~8 Hz)
         self.session: dict = {}
         self.run_release: dict[str, float] = {}   # guid -> the unix time its single run is let out (app/singlerunlive.py); one per session, kept in memory
+        self.grid_boxes: dict[str, tuple[float, float]] = {}   # driver guid -> (x, z) where the car stood still while the race waited for its lights: its own grid box (an F1 start judges the return to it)
+        self.grid_restart_pending: tuple[int, float] | None = None   # (session index, deadline) of the RESTART_SESSION the manager sent after an F1 formation: a NEW_SESSION of that index before the deadline is the real start, not a new race (no new formation, the boxes are kept); anything else forgets it
         self.rolling_pending = False   # the race asked for a rolling start and its pace car was not connected at the NEW_SESSION: tried again until the lights (app/racecontrol.py pace_car_check)
         self.session_t0 = 0.0   # wall clock of the start of the session being played (from `elapsed_ms`), to know when a timed race is over
         self.session_started = 0.0   # when the manager saw this session BEGIN (its NEW_SESSION): `session_t0` is the green flag of a race, which comes after the wait and so lies in the future during it
@@ -437,6 +440,15 @@ class ACSPClient(asyncio.DatagramProtocol):
         if len(self.pit_anchors) < ANCHOR_MAX and not self.in_box(p, ANCHOR_SAME_M):
             self.pit_anchors.append((p[0], p[1], p[2]))
 
+    def _learn_grid_box(self, event: dict) -> None:
+        """While a race waits for its lights every car stands in its own grid box: the last still position before the lights is that driver's box (only an F1 start uses it)."""
+        if (self.session or {}).get("session_type") != 3 or time.time() >= self.session_t0:
+            return
+        v, p = event.get("velocity") or (), event.get("pos") or ()
+        guid = (self.cars.get(event["car_id"]) or {}).get("driver_guid")
+        if guid and len(v) >= 3 and len(p) >= 3 and math.hypot(v[0], v[2]) * 3.6 < GRID_STILL_KMH:
+            self.grid_boxes[str(guid)] = (p[0], p[2])
+
     def in_box(self, pos, radius: float) -> bool:
         """Is this position within `radius` metres of a pit box seen this track?"""
         return bool(pos) and len(pos) >= 3 and radius > 0 and any(math.dist(pos[:3], a) <= radius for a in self.pit_anchors)
@@ -459,6 +471,7 @@ class ACSPClient(asyncio.DatagramProtocol):
             race = t == "new_session" and event.get("session_type") == 3
             nascar = getattr(inst, "nascar_config", None) if race else None
             rolling = race and nascar is None and getattr(inst, "rolling", None) in ("nascar", "f1")   # (a race that is not NASCAR but asks for a rolling start)
+            restarted = False
             with _lock:
                 if t == "session_info":
                     if event.get("session_index", event.get("current_session_index")) == event.get("current_session_index"):   # (only the description of the CURRENT session: the answer about another one, e.g. to the redefinition of session 0 the timeline makes when a race starts, must not turn the race into a practice)
@@ -468,6 +481,10 @@ class ACSPClient(asyncio.DatagramProtocol):
                 else:
                     self.session = event
                     self.rolling_pending = False   # (a rolling start this race wanted but could not begin: set below)
+                    want, self.grid_restart_pending = self.grid_restart_pending, None   # (the NEW_SESSION of our own RESTART_SESSION after an F1 formation: the real start; a lost restart never claims a later session)
+                    restarted = bool(want and event.get("session_index") == want[0] and time.time() <= want[1])
+                    if not restarted:
+                        self.grid_boxes = {}
                     for car in self.cars.values():   # (the speed and place of the session that ended are not this one's: a restarted race must not see its grid as cars that were racing)
                         car.pop("velocity", None); car.pop("pos", None)
                     if (key := (event.get("track"), event.get("track_config"))) != self._anchor_track:
@@ -486,15 +503,18 @@ class ACSPClient(asyncio.DatagramProtocol):
                     self.last_lap_shown = False
                     self.info_at, self.info_elapsed_ms, self.first_done_at, self.finish_grace_s, self.done_ids, self.finish_flag_pending = 0.0, 0, 0.0, 0.0, [], False   # (the answers and the finish of the session that ended are not this one's)
                 rc = state_of(self.server_id, True, self.session, create=nascar is not None or rolling)
+                if restarted:
+                    log.info("server %s: the race restarted after its F1 formation: the real start (no new formation)", self.server_id)
                 if nascar is not None:
                     try:
                         rc.configure_nascar(nascar["total"], None, tuple(nascar["shares"]) if nascar.get("shares") is not None else None)
                     except (ValueError, OverflowError) as e:
                         log.warning("NASCAR preset could not arm server %s: %s", self.server_id, e)
                     else:
-                        from app.racecontrol import rolling_start
-                        self.rolling_pending = not rolling_start(rc, self.cars) and rc.pace_car is None   # (only for a missing pace car: pace_car_check starts it if he connects before the lights)
-                elif rolling and rc is not None:
+                        if not restarted:
+                            from app.racecontrol import rolling_start
+                            self.rolling_pending = not rolling_start(rc, self.cars) and rc.pace_car is None   # (only for a missing pace car: pace_car_check starts it if he connects before the lights)
+                elif rolling and rc is not None and not restarted:
                     from app.racecontrol import rolling_start
                     self.rolling_pending = not rolling_start(rc, self.cars) and rc.pace_car is None
             if event.get("session_type") != 1 and (t == "new_session" or self.board.has_kept()):   # qualify / race (also when found already running): what the practice kept is over
@@ -606,6 +626,7 @@ class ACSPClient(asyncio.DatagramProtocol):
             self.cars.setdefault(event["car_id"], {}).update(event)
             if event["car_id"] in self._anchor_pending:
                 self._learn_anchor(event)
+            self._learn_grid_box(event)
             d = self.board._by_car(event["car_id"])
             cid, mono = event["car_id"], time.monotonic()
             self.field.update(cid, event["spline_pos"], d.laps if d else None, mono)

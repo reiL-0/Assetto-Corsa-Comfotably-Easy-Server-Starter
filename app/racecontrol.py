@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import logging
 import os
 import re
@@ -473,8 +474,11 @@ def autoflags_tick(now: float) -> None:
         rc.flag_modes = modes   # (no fresh reading of the league: nothing live)
         rc.oval = inst.acsp.oval
         rc.autoflags_tick(samples, speeds, inst.acsp.length.metres(), mono, now)
+        grid_boxes(inst, rc, speeds)
         for act in rc.formation_tick(samples, speeds):   # (an F1 rolling start: regroup on the grid, then the green; a NASCAR one returns nothing)
-            if act[0] == "regroup":
+            if act[0] == "restart":
+                grid_restart(inst, rc, act[1])
+            elif act[0] == "regroup":
                 _say(rc, "VUELTA DE FORMACIÓN COMPLETA: REAGRÚPATE EN LA PARRILLA", "flag")
             elif act[0] == "late":
                 _say(rc, "El reagrupado no se completó: la bandera verde es manual", "flag")
@@ -521,11 +525,53 @@ def _say(rc, text: str, kind: str = "info", to: int = -1, hold: str | None = Non
     rc.notify(text, kind, to, hold=hold)
 
 
+GRID_RESTART_WAIT_S = 20.0   # s the NEW_SESSION of the F1 restart may take to come back (acServer answers RESTART_SESSION at once)
+
+
+def _box_distance(inst, car: int) -> float | None:
+    """Metres from `car` to its own grid box (learnt while the race waited for its lights), None when either is unknown."""
+    info = inst.acsp.cars.get(car) or {}
+    box, pos = inst.acsp.grid_boxes.get(str(info.get("driver_guid") or "")), info.get("pos")
+    return math.hypot(pos[0] - box[0], pos[2] - box[1]) if box and pos and len(pos) >= 3 else None
+
+
+def grid_boxes(inst, rc, speeds: dict[int, float]) -> None:
+    """F1 start with grid boxes, one look: the real start is a RESTART_SESSION when the boxes are known; during the regroup a car standing in its own box is held there (its brakes, pit_hold)."""
+    from app.live import racecontrol as live_rc
+    rc.grid_restart = live_rc.FORMATION_MODE.get(inst.server_id) == "f1" and bool(inst.acsp.grid_boxes)
+    if not (rc.grid_restart and rc.f1_phase() == "regroup"):
+        if rc.grid_held:
+            rc.grid_held = set()
+        return
+    rc.grid_held = {c for c, v in speeds.items() if v < live_rc.F1_STILL_KMH and (d := _box_distance(inst, c)) is not None and d <= live_rc.BOX_TOL_M}
+
+
+def grid_restart(inst, rc, cars: list[int]) -> None:
+    """The F1 field stands on the grid: every car further than BOX_TOL_M from its own box gets GRID_BOX_PENALTY_S, then the race is restarted so the start is acServer's own (its lights, its grid). Once."""
+    from app.live import racecontrol as live_rc
+    if not rc.grid_restart_done():
+        return
+    for car in cars:
+        d = _box_distance(inst, car)
+        if d is None:
+            log.info("grid box: car %s has no box or position: not judged", car)
+        elif d > live_rc.BOX_TOL_M and rc.grid_box_due(car, d):
+            _say(rc, f"PENALIZACIÓN: fuera de tu cajón de parrilla · +{live_rc.GRID_BOX_PENALTY_S} s", "penalty", car)
+    idx = (inst.acsp.session or {}).get("session_index", (inst.acsp.session or {}).get("current_session_index"))
+    inst.acsp.grid_restart_pending = (idx, time.time() + GRID_RESTART_WAIT_S)   # (its NEW_SESSION is the real start; if it never comes the race goes on under the formation's yellow: the director's green)
+    inst.acsp.send(acsp.encode_restart_session())
+    log.info("server %s: F1 field formed (%s cars): the race restarts for the real start", inst.server_id, len(cars))
+    rc.audit("grid_restart", cars=cars, executed=True)
+
+
 def _pit_hold(server_id: int, inst) -> dict | None:
-    """`pit_hold` of the race state: the cars the knockout qualifying holds in the pits (the hub keeps their brakes on). Every route that returns the race state carries it, the same way."""
+    """`pit_hold` of the race state: the cars the knockout qualifying holds in the pits, or the cars standing in their grid box in an F1 regroup (the hub keeps their brakes on). Every route that returns the race state carries it, the same way."""
     from app import knockoutlive, singlerunlive
     if not (inst and inst.acsp):
         return None
+    rc = state_of(server_id, True, inst.acsp.session)
+    if rc and rc.grid_held:
+        return {"stage": 0, "cars": sorted(rc.grid_held)}
     return knockoutlive.hold_view(server_id, inst.acsp.session, inst.acsp.cars) or singlerunlive.hold_view(server_id, inst.acsp)
 
 
@@ -1567,8 +1613,10 @@ def call_restart(server_id: int, body: RestartIn, sess: SessionDep) -> dict:
 def rolling_start(rc, cars: dict) -> bool:
     """A NASCAR race begins with its pace car connected: the rolling start (one formation lap behind it, then the 'one to go'). Without it the standing start goes on. True = the formation began."""
     rc.follow_pace_driver(slot_of(cars, rc.pace_guid))   # (he may have connected since the last check)
-    if rc.pace_car is not None and rc.start_formation():
-        _say(rc, "ROLLING START: una vuelta de formación detrás del pace car", "flag")
+    from app.live import racecontrol as live_rc
+    f1 = live_rc.FORMATION_MODE.get(rc.server_id) == "f1"
+    if (rc.pace_car is not None or f1) and rc.start_formation():   # (an F1 start needs no pace car: the pole sitter leads)
+        _say(rc, "ROLLING START: una vuelta de formación detrás del pace car" if rc.pace_car is not None else "VUELTA DE FORMACIÓN: sigue al poleman, sin adelantar", "flag")
         return True
     return False
 
