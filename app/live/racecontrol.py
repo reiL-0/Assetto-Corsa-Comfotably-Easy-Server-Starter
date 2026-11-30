@@ -102,6 +102,8 @@ F1_GRID_FROM = 0.96               # of the lap: just behind the line (on the gri
 F1_STILL_KMH, F1_STILL_S = 3.0, 2.0   # standing = under this speed for this long
 F1_GO_DELAY_S = 4.0               # from every car formed to the green
 F1_REGROUP_MAX_S = 90.0           # after the pace car came in: past this the director is told (the green is never automatic on a broken field)
+BOX_TOL_M = 1.5                   # F1 start with grid boxes: a car that stands further than this from its own box when the field is formed is out of position
+GRID_BOX_PENALTY_S = 5            # ... and that costs this much on the race result (F1: 5 s)
 PACE_ADAPT_HYST_KMH = 3           # the adaptive pace moves only by at least this much
 
 
@@ -283,7 +285,9 @@ class RaceControl:
         self.form_crossed: set[int] | None = None   # the cars that crossed the line since a crossing ended the formation lap: the field bunched behind the pace car crosses in the seconds after it, and that crossing closes the SAME lap (the green is the next one). None = the director sent the pace car in mid-lap: no lap to skip
         self.auto_pace = False     # the director's switch: every yellow (the director's, an incident's) brings the pace car out by itself; off (default) only pace_deploy does. A NASCAR race always does (the owner's rule: its caution is the pace car)
         self.auto_yellow = True    # the yellow comes out by itself on a pile-up or a stopped car (the director may turn it off: then it is only proposed)
-        self._f1: dict | None = None       # the F1 rolling start: {phase: lap | regroup | count, t, still: {car: since}, warned, go_at}; None in a NASCAR one
+        self._f1: dict | None = None       # the F1 rolling start: {phase: lap | regroup | count | restart, t, still: {car: since}, warned, go_at}; None in a NASCAR one
+        self.grid_restart = False          # F1 start with grid boxes (the adapter sets it every look: the boxes of the field are known): the real start is a RESTART_SESSION (acServer's own lights)
+        self.grid_held: set[int] = set()   # cars standing in their own grid box during the regroup: the hub keeps their brakes on (pit_hold)
         self.pace_live: int | None = None  # the adaptive pace the pace car is told now (None = the configured one)
         self._hold_id, self._hold_armed, self._hold_go, self._hold_step = 0, None, None, 0.0   # the orderly start: its number, when it was armed, when the first car moved (monotonic), the step in s
         self.formation = False             # a rolling start is being run: the race begins under yellow behind the pace car (no Caution procedures, the NASCAR engine does not hear of it)
@@ -463,10 +467,10 @@ class RaceControl:
     def start_formation(self) -> bool:
         """The race begins: a rolling start behind the pace car. Only with a pace car and nothing run yet (a NASCAR race: its engine at lap 0; any other race asks for it with `rolling`); otherwise the standing start goes on as always."""
         with _lock:
-            if not (self.pace_car is not None and self.flag == "green" and (self.nascar is None or self.nascar.laps == 0) and not self.formation):
+            f1 = FORMATION_MODE.get(self.server_id) == "f1"
+            if not ((self.pace_car is not None or f1) and self.flag == "green" and (self.nascar is None or self.nascar.laps == 0) and not self.formation):   # (an F1 start needs no pace car: the pole sitter leads)
                 return False
             self.formation = True
-            f1 = FORMATION_MODE.get(self.server_id) == "f1"
             self._f1 = {"phase": "lap", "t": self.clock.monotonic(), "still": {}, "warned": False, "go_at": None} if f1 else None
             self.pace_live = None
             step = START_HOLD_STEP_S.get(self.server_id, 0.0)
@@ -630,7 +634,11 @@ class RaceControl:
                         f["still"].setdefault(c, now_m)
                     else:
                         f["still"].pop(c, None)
-                formed = all(c in f["still"] and now_m - f["still"][c] >= F1_STILL_S for c in present)
+                formed = bool(present) and all(c in f["still"] and now_m - f["still"][c] >= F1_STILL_S for c in present)   # (never "formed" by an empty field; the late warning still comes)
+                if formed and (self.pace_car_pitted or self.pace_car is None) and self.grid_restart:   # (the grid boxes are known: the real start is acServer's own, by restarting the session)
+                    f["phase"] = "restart"
+                    self.audit("f1_formed", cars=len(present), restart=True, executed=True)
+                    return [("restart", list(present))]
                 if formed and (self.pace_car_pitted or self.pace_car is None):
                     f["phase"], f["go_at"] = "count", now_m + F1_GO_DELAY_S
                     step = START_HOLD_STEP_S.get(self.server_id, 0.0)
@@ -647,6 +655,35 @@ class RaceControl:
             if f["phase"] == "count" and now_m >= f["go_at"]:
                 return [("green",)]
             return []
+
+    def f1_phase(self) -> str | None:
+        """The phase of an F1 formation (lap | regroup | count | restart), None outside one."""
+        with _lock:
+            return self._f1["phase"] if self.formation and self._f1 else None
+
+    def grid_restart_done(self) -> bool:
+        """The F1 field is formed in its boxes and the adapter restarted the session: the formation is over here (the restarted session has a state of its own). False when it is not that moment."""
+        with _lock:
+            f = self._f1
+            if not (self.formation and f and f["phase"] == "restart"):
+                return False
+            self._end_formation()
+            self.grid_held = set()
+            return True
+
+    def grid_box_due(self, car: int, metres: float) -> bool:
+        """`car` stood `metres` from its own grid box when the field formed: a `FlagDue` of kind `grid` (GRID_BOX_PENALTY_S on the race result, app/stewards/auto.py flag_penalties). It lives in the module's
+        pending ledger, not in this state: the RESTART_SESSION that follows makes a new state, the ledger is kept. True when it was written down."""
+        with _lock:
+            guid = str(self.audit_guids.get(car) or "")
+            if not guid or len(_flag_dues_pending) >= MAX_FLAG_DUES_PENDING:
+                log.warning("grid box: car %s out of position by %.1f m but it cannot be written down (no driver or ledger full)", car, metres)
+                return False
+            n = self.flag_count[(guid, "grid")] = self.flag_count.get((guid, "grid"), 0) + 1
+            key = (self.server_id, self.cuts_session_key, guid, "grid", n)
+            _flag_dues_pending[key] = dict(server_id=self.server_id, session_key=self.cuts_session_key, driver_guid=guid, kind="grid", seq=n, seconds=GRID_BOX_PENALTY_S, ts=time.time())
+            self.audit("grid_box_due", car=car, metres=round(metres, 2), seconds=GRID_BOX_PENALTY_S, executed=True)
+            return True
 
     @fieldrec.capture(_lock)
     def formation_go(self) -> bool:

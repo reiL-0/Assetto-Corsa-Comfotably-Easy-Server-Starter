@@ -211,7 +211,7 @@ def stage_flag_dues(sess: Session, rows: list[dict], served: set[tuple] = frozen
                                            FlagDue.seq == seq, FlagDue.state == "due").values(state="served"))
 
 
-FLAG_REASONS = {"blue": "No cedió el paso a la bandera azul", "yellow": "Adelantó bajo bandera amarilla", "black": "Ignoró la bandera negra", "mandatory_pit": "No hizo la parada obligatoria",
+FLAG_REASONS = {"blue": "No cedió el paso a la bandera azul", "grid": "Se detuvo fuera de su cajón de parrilla en la salida", "yellow": "Adelantó bajo bandera amarilla", "black": "Ignoró la bandera negra", "mandatory_pit": "No hizo la parada obligatoria",
                 "meatball": "Disco naranja: no entró a reparar, drive-through sin cumplir", "neutral_dt": "VSC / FCY: drive-through sin cumplir"}
 
 
