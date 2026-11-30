@@ -27,6 +27,7 @@ import uuid
 from copy import deepcopy
 from typing import NamedTuple
 
+from app.config import settings
 from app.live import (
     autoflags as flag_rules,
     caution as caution_rules,
@@ -250,7 +251,7 @@ class RaceControl:
         self._neutralization_sc = False
         self._sc_cooldown_until = 0.0
         self.neutralization_excluded: set[int] = set()
-        self.flag_modes = {k: "live" for k in ("blue", "danger", "yellow", "meatball", "black", "red")}   # off | live per automatic flag: the league's rulebook, set by the monitor from its cache (never `live` without a fresh reading)
+        self.flag_modes = {k: "live" if settings.auto_race_control else "off" for k in ("blue", "danger", "yellow", "meatball", "black", "red")}   # off | live per automatic flag: the league's rulebook, set by the monitor from its cache (never `live` without a fresh reading)
         self.auto_off: set[str] = set()         # the director's kill switch per type (blue, danger): forces it off in real time; the director's choice outlives the session
         self.drs: Drs | None = None             # the DRS rules of the race (app/live/drs.py): set up by `drs_tick` while the league's rule is on
         self.gb_rule: dict | None = None        # {seconds, window_s}: set by the monitor from the league's rule (the cache: no database here)

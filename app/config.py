@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     # The mode of the automatic flags (blue, danger, yellow, orange disc, black, red) of a server whose session has NO applied rulebook (a manual session, a test server): off | live (there is no "shadow": every session sanctions). A league's rulebook
     # may switch a flag off for its own events. Env: ACM_FLAG_MODES_DEFAULT
     flag_modes_default: Literal["off", "live"] = "live"
+    # A hosting client's plan without automatic race control (the Basic line): every automatic flag and the automatic VSC/FCY are off on every server, a rulebook cannot switch them on
+    # (app/league.effective_rules). The director's own buttons stay. Env: ACM_AUTO_RACE_CONTROL
+    auto_race_control: bool = True
+    # The client's own Discord bot (app/discord_config, set up in its admin panel): off in a plan without it, even when one was saved under a former plan. Env: ACM_OWN_DISCORD_BOT
+    own_discord_bot: bool = True
     # CSP is MANDATORY on a hosted client's servers (the owner's decision, 2026-11-02: all its drivers use it, build 3898 = 0.3.0): the hub script is marked REQUIRED (CSP closes the game of whoever cannot load
     # it) and the server's TRACK carries the minimum build (`csp/<build>/../<track>`, CSP's own mechanism: cup.acstuff.club/docs/csp/misc/server-extra-options). None = the profile's default
     # (client: required, build 3898; the league: neither); 0 turns the minimum build off. Env: ACM_CSP_HUB_REQUIRED, ACM_CSP_MIN_BUILD

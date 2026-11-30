@@ -186,3 +186,30 @@ def test_the_server_screen_and_the_league_say_which_sections_the_leagues_ruleboo
     mine = api.get(f"/api/v1/championships/{cid}/rulebook").json()
     assert "cuts" in mine["overrides_server"] and "neutralization" in mine["overrides_server"], mine["overrides_server"]
     assert api.get(f"/api/v1/championships/{api.post('/api/v1/championships', json={'name': 'legacy'}).json()['id']}/rulebook").json()["overrides_server"] == [], "a league with no rulebook sets nothing over the server"
+
+
+def test_a_plan_without_automatic_race_control_switches_every_flag_and_the_vsc_off(monkeypatch):
+    from app.config import settings
+    league._EFFECTIVE.clear()
+    sid = _server(21200, rules={"detectors": {"flags": {"yellow": "live"}}, "neutralization": {"mode": "live"}})
+    monkeypatch.setattr(settings, "auto_race_control", False)
+    r = league.effective_rules(sid)
+    assert set(r["flag_modes"].values()) == {"off"} and r["neutralization"]["mode"] == "off", "a Basic plan: nothing automatic, whatever the server or a rulebook says"
+    league._EFFECTIVE.clear()
+    monkeypatch.setattr(settings, "auto_race_control", True)
+    assert league.effective_rules(sid)["flag_modes"]["yellow"] == "live", "the switch on: the server's own rules again"
+
+
+def test_a_plan_without_automatic_race_control_starts_a_race_control_with_every_flag_off_and_no_own_discord_bot(monkeypatch):
+    from app import discord_config
+    from app.config import settings
+    from app.live.racecontrol import RaceControl
+    monkeypatch.setattr(settings, "auto_race_control", False)
+    assert set(RaceControl(session_ref={"session_type": 3}).flag_modes.values()) == {"off"}, "before the first reading of the rules: nothing automatic either"
+    monkeypatch.setattr(settings, "auto_race_control", True)
+    assert set(RaceControl(session_ref={"session_type": 3}).flag_modes.values()) == {"live"}
+    monkeypatch.setattr(discord_config, "_row", lambda sess: {"token_rev": 1, "channel_id": "1"})
+    monkeypatch.setattr(discord_config, "_read_token", lambda rev: "t")
+    assert discord_config.active() is not None
+    monkeypatch.setattr(settings, "own_discord_bot", False)
+    assert discord_config.active() is None, "a bot saved under a former plan does not post in a plan without one"
