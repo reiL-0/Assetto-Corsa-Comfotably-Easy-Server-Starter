@@ -59,8 +59,8 @@ class Timeline:
                         for e in entries]   # drawn once per entry: the «variation» settings
 
     def at(self, t: float) -> tuple[int, int, float]:
-        """(index of the current entry, of the next one, blend 0..1) `t` seconds into the session."""
-        i = max(k for k, s in enumerate(self.starts) if s <= t)
+        """(index of the current entry, of the next one, blend 0..1) `t` seconds into the session (negative during the wait before it starts: the first entry)."""
+        i = max(k for k, s in enumerate(self.starts) if s <= max(t, 0.0))
         if i + 1 < len(self.entries):
             begin = max(self.starts[i], self.starts[i + 1] - self.transition_s)
             if t >= begin:

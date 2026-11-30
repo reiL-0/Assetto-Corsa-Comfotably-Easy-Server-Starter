@@ -88,6 +88,7 @@ def test_timeline_blends_entries_and_live_types_map_from_wmo_codes():
     from app.live.weatherplan import Entry, Timeline, Weather, live_type
     tl = Timeline([Entry(type=15, duration_min=10), Entry(type=7, duration_min=5), Entry(type=15)], 60, Random(1))
     assert tl.at(0) == (0, 0, 0.0) and tl.at(570) == (0, 1, 0.5) and tl.at(620) == (1, 1, 0.0) and tl.at(870) == (1, 2, 0.5) and tl.at(900) == (2, 2, 0.0) and tl.at(5000) == (2, 2, 0.0)
+    assert tl.at(-30) == (0, 0, 0.0)                                                # before the session starts (wait time: negative clock) it is the first one
     assert (live_type(0, 5), live_type(2, 50), live_type(3, 95), live_type(61, 100), live_type(65, 100), live_type(95, 100), live_type(45, 100)) == (15, 17, 19, 6, 8, 1, 20)
     w = Weather({"mode": "live", "transition_s": 10, "live": {"lat": 1, "lon": 2}})
     assert w.step(1.0) is None                                                      # no data yet
