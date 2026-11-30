@@ -94,6 +94,8 @@ def _save(sess: Session, value: dict) -> None:
 def active() -> dict | None:
     """The bot this manager posts with, or None when none was set up here (then the environment's settings are in charge). Read on every send: a change is live at once. Row and token come
     from the same version, so the pair is always one that was saved together."""
+    if not settings.own_discord_bot:
+        return None
     with Session(engine) as sess:
         v = _row(sess)
     token = _read_token(v.get("token_rev", 0)) if v else None

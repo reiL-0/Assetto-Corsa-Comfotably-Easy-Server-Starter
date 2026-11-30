@@ -365,6 +365,9 @@ def effective_rules(server_id: int) -> dict:
             neutral["vsc"] = det.vsc.model_dump()   # (how the automatic VSC/FCY is run: the server's, a league only when its rulebook says something else)
         out = {"cut": cut_rule, "give_back": give_back, "drs": drs, "flag_rules": {**{k: getattr(det, k).model_dump() for k in FLAG_RULE_KINDS}, "mandatory_pit": det.mandatory_pit.model_dump() if det.mandatory_pit else None}, "flag_modes": modes, "neutralization": neutral,
                "vsc": det.vsc.model_dump(), "pit": det.pit.model_dump() if det.pit.limit_kmh > 0 else None}
+        if not settings.auto_race_control:   # a hosting plan without automatic race control (ACM_AUTO_RACE_CONTROL=false): no automatic flag and no automatic VSC/FCY, whatever a rulebook says
+            out["flag_modes"] = {k: "off" for k in FLAG_MODE_KINDS}
+            neutral["mode"] = "off"
         if len(_EFFECTIVE) > 64:
             _EFFECTIVE.clear()
         _EFFECTIVE[server_id] = (time.time(), out)
