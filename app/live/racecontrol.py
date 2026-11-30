@@ -661,6 +661,7 @@ class RaceControl:
         with _lock:
             return self._f1["phase"] if self.formation and self._f1 else None
 
+    @fieldrec.capture(_lock)
     def grid_restart_done(self) -> bool:
         """The F1 field is formed in its boxes and the adapter restarted the session: the formation is over here (the restarted session has a state of its own). False when it is not that moment."""
         with _lock:
@@ -671,6 +672,7 @@ class RaceControl:
             self.grid_held = set()
             return True
 
+    @fieldrec.capture(_lock)
     def grid_box_due(self, car: int, metres: float) -> bool:
         """`car` stood `metres` from its own grid box when the field formed: a `FlagDue` of kind `grid` (GRID_BOX_PENALTY_S on the race result, app/stewards/auto.py flag_penalties). It lives in the module's
         pending ledger, not in this state: the RESTART_SESSION that follows makes a new state, the ledger is kept. True when it was written down."""
