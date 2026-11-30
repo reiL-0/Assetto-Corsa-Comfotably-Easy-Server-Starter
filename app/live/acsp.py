@@ -374,6 +374,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.session: dict = {}
         self.run_release: dict[str, float] = {}   # guid -> the unix time its single run is let out (app/singlerunlive.py); one per session, kept in memory
         self.grid_boxes: dict[str, tuple[float, float, float]] = {}   # driver guid -> (x, y, z) where the car stood still while the race waited for its lights: its own grid box (an F1 start judges the return to it)
+        self.grid_pit_start: set[str] = set()   # driver guids that start from the pits after the F1 formation (not in place in time, or in the pits): their hub sends them there before the lights
         self.grid_restart_pending: tuple[int, float] | None = None   # (session index, deadline) of the RESTART_SESSION the manager sent after an F1 formation: a NEW_SESSION of that index before the deadline is the real start, not a new race (no new formation, the boxes are kept); anything else forgets it
         self.rolling_pending = False   # the race asked for a rolling start and its pace car was not connected at the NEW_SESSION: tried again until the lights (app/racecontrol.py pace_car_check)
         self.session_t0 = 0.0   # wall clock of the start of the session being played (from `elapsed_ms`), to know when a timed race is over
@@ -484,7 +485,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                     want, self.grid_restart_pending = self.grid_restart_pending, None   # (the NEW_SESSION of our own RESTART_SESSION after an F1 formation: the real start; a lost restart never claims a later session)
                     restarted = bool(want and event.get("session_index") == want[0] and time.time() <= want[1])
                     if not restarted:
-                        self.grid_boxes = {}
+                        self.grid_boxes, self.grid_pit_start = {}, set()
                     for car in self.cars.values():   # (the speed and place of the session that ended are not this one's: a restarted race must not see its grid as cars that were racing)
                         car.pop("velocity", None); car.pop("pos", None)
                     if (key := (event.get("track"), event.get("track_config"))) != self._anchor_track:
