@@ -1055,7 +1055,7 @@ def configure_nascar(server_id: int, body: NascarIn, sess: SessionDep) -> dict:
         _remember_nascar(sess, server_id, inst, remembered)
         if (inst.acsp.session or {}).get("session_type") == RACE_TYPE:   # a race began while this was being saved: its engine was armed from the OLD memory, so arm it now
             return configure_nascar(server_id, body, sess)
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst)}   # (the wait after the finish, next_delay_min, is a live engine's: it is set when the race has started)
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}   # (the wait after the finish, next_delay_min, is a live engine's: it is set when the race has started)
     try:
         actions = rc.configure_nascar(body.total, body.stages, shares, body.next_delay_min)
     except ValueError as e:
@@ -1067,9 +1067,9 @@ def configure_nascar(server_id: int, body: NascarIn, sess: SessionDep) -> dict:
     elif not rc.nascar.fixed_ends:
         remembered = {"total": rc.nascar.total, "shares": list(rc.nascar.shares)}
     else:
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst)}
+        return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}
     _remember_nascar(sess, server_id, inst, remembered)
-    return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst)}
+    return {**rc.snapshot(), "nascar_armed": armed_view(inst, None), "pit_hold": _pit_hold(server_id, inst), "grid_box": _grid_box(server_id, inst)}
 
 
 def disarm_when_stopped(server_id: int, was) -> None:
