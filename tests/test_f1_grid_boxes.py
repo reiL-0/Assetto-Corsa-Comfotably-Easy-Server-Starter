@@ -21,10 +21,10 @@ def test_the_box_is_where_the_car_stood_still_before_the_lights(live):
     client.cars[4] = {"driver_guid": G4}
     client._learn_grid_box({"car_id": 3, "velocity": [0.0, 0.0, 0.0], "pos": [10.0, 0.0, 20.0]})
     client._learn_grid_box({"car_id": 4, "velocity": [5.0, 0.0, 0.0], "pos": [30.0, 0.0, 40.0]})   # (moving: not a box)
-    assert client.grid_boxes == {G3: (10.0, 20.0)}
+    assert client.grid_boxes == {G3: (10.0, 0.0, 20.0)}
     client.session_t0 = time.time() - 1   # the lights are out: nothing more is learnt
     client._learn_grid_box({"car_id": 3, "velocity": [0.0, 0.0, 0.0], "pos": [99.0, 0.0, 99.0]})
-    assert client.grid_boxes == {G3: (10.0, 20.0)}
+    assert client.grid_boxes == {G3: (10.0, 0.0, 20.0)}
 
 
 def _formed(live, monkeypatch):
@@ -36,7 +36,7 @@ def _formed(live, monkeypatch):
     monkeypatch.setattr(timeline, "on_session_event", lambda *args: None)
     _wait_for_lights(client)
     client.cars[4] = {"driver_name": "Bea", "driver_guid": G4}
-    client.grid_boxes = {G3: (0.0, 0.0), G4: (0.0, -8.0)}
+    client.grid_boxes = {G3: (0.0, 0.0, 0.0), G4: (0.0, 0.0, -8.0)}
     rc = live_rc.state_of(sid, True, client.session, create=True)
     rc.audit_guids = {3: G3, 4: G4}
     live_rc.FORMATION_MODE[sid] = "f1"
@@ -57,11 +57,13 @@ def test_an_f1_start_needs_no_pace_car_judges_each_box_holds_the_cars_in_theirs_
         adapter.grid_boxes(inst, rc, {3: 0.0, 4: 0.0})
         assert rc.grid_restart and rc.grid_held == {3}, "the car in its box is held, the one out of it is not"
         assert adapter._pit_hold(sid, inst) == {"stage": 0, "cars": [3]}, "the hub brakes it through pit_hold"
+        assert adapter._grid_box(sid, inst) == {"3": [0.0, 0.0, 0.0], "4": [0.0, 0.0, -8.0]}, "every hub gets the boxes and draws only its own"
         assert rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0}) == []
         t[0] += 2.5
         acts = rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})
         assert acts == [("restart", [3, 4])], acts
         adapter.grid_restart(inst, rc, acts[0][1])
+        assert adapter._grid_box(sid, inst) is None, "after the start nobody sees a box"
         assert sent == [acsp.encode_restart_session()] and client.grid_restart_pending and client.grid_restart_pending[0] == 0 and not rc.formation and not rc.grid_held
         dues = [d for d in live_rc.pending_flag_dues() if d["server_id"] == sid and d["kind"] == "grid"]
         assert [(d["driver_guid"], d["seconds"]) for d in dues] == [(G4, live_rc.GRID_BOX_PENALTY_S)], "only the car out of its box pays, once"
