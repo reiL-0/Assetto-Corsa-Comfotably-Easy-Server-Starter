@@ -143,16 +143,19 @@ class Caution:
                     self.restart.append(c)
         return out
 
-    def line_up(self, in_pits=()) -> list[int]:
+    def line_up(self, in_pits=(), exits=()) -> list[int]:
         """The line the field forms behind the pace car as it stands now: every car where it was when the yellow came out, the lapped ones too (between the same cars), with the cars that lose the place at
         the back: the ones in the pit lane at this moment, the penalised and the violators, the free pass car once it has crossed the line (`free_crossed`) and, last of all, the cars that spun or stopped on the
-        track (in the order it happened), with or without contact. The car behind one that leaves simply moves up behind the one that is now ahead of it."""
+        track (in the order it happened), with or without contact. The car behind one that leaves simply moves up behind the one that is now ahead of it. `exits`: the cars that pitted in the order they left the pit lane:
+        the pit group lines up in that order, whoever is out first goes first (2026-11-30, owner); a car not in it goes by the frozen order after them."""
         pits, bad = set(in_pits) | self.pitted, self.penalised | self.violators   # (a car that pitted keeps losing the place after it leaves the pit lane: `pitted` is what the restart order uses too)
         free = [self.free_pass] if self.free_crossed and self.free_pass is not None else []
         back = pits | bad | set(free) | set(self.spun)
         line = [c for c in self.frozen if c not in back and c not in self.gone]
         back_of = lambda c: c not in self.gone   # (a car that left: its slot may be somebody else's now, it is in no group)
-        return line + [c for c in self.frozen if c in pits and c not in bad and c not in free and c not in self.spun and back_of(c)] + [c for c in self.frozen if c in bad and c not in free and c not in self.spun and back_of(c)] \
+        rank = {c: i for i, c in enumerate(exits)}
+        pit_group = sorted(self.frozen, key=lambda c: rank.get(c, len(rank)))   # (stable: the frozen order among the cars with no exit known)
+        return line + [c for c in pit_group if c in pits and c not in bad and c not in free and c not in self.spun and back_of(c)] + [c for c in self.frozen if c in bad and c not in free and c not in self.spun and back_of(c)] \
             + [c for c in free if c not in self.spun and back_of(c)] + [c for c in self.spun if c in self.frozen and back_of(c)]
 
     def early_formers(self, progress: dict[int, float], pace_progress: float | None, order: list[int]) -> dict[int, int]:
@@ -170,15 +173,21 @@ class Caution:
             return {}
         return {c: order[order.index(c) - 1] for c in lead[1:] if 0 < behind_pace(c) < min(d_lead, FORM_GAP)}
 
-    def call_restart(self, progress: dict[int, float], pace_progress: float | None = None) -> tuple[list[int], list[int], set[int]]:
-        """'To go': the wave-around cars may pass (they are not violators any more) and the restart order is fixed. -> (order, waved, cars that may choose their lane)."""
+    def call_restart(self, progress: dict[int, float], pace_progress: float | None = None, exits=(), line: list[int] | None = None) -> tuple[list[int], list[int], set[int]]:
+        """'To go': the wave-around cars may pass (they are not violators any more) and the restart order is fixed. -> (order, waved, cars that may choose their lane). `exits`: the cars that pitted, in
+        the order they left the pit lane. `line`: the line announced to the drivers (`line_up`) of a RACE without NASCAR: its restart is that line, never the order of the moment (2026-11-30: the notices
+        said one order and the field restarted in another)."""
+        if self.pace_only and not self.keep_frozen and line is not None:
+            now_order = sorted(progress, key=lambda c: -progress[c])
+            self.waved, self.restart = [], [c for c in line if c in progress] + [c for c in now_order if c not in line]   # (a car that joined after the yellow: behind, as it runs)
+            return self.restart, [], set()
         if self.pace_only or self.keep_frozen:   # (nobody was frozen: the restart is the order of the moment; or the order was handed in by a red flag: it stays, no wave-around either)
             now_order = sorted(progress, key=lambda c: -progress[c])
             self.waved, self.restart = [], ([c for c in self.frozen if c in progress] + [c for c in now_order if c not in self.frozen] if self.keep_frozen else now_order)
             return self.restart, [], set()
         self.waved = self.wave_around(progress, pace_progress)
         self.allowed.update(self.waved)
-        self.restart = self.restart_order(self.waved)
+        self.restart = self.restart_order(self.waved, exits)
         bad = self.penalised | self.violators | set(self.spun)
         choosers = {c for c in self.restart if c not in self.involved and c not in bad and c not in self.waved and c != self.free_pass}
         return self.restart, self.waved, choosers
