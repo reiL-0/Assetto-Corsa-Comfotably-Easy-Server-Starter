@@ -164,3 +164,32 @@ def test_the_timed_green_never_ends_a_vsc_the_director_put_out(monkeypatch):
     rc.set_flag("vsc", 60, grace_s=10, now=1001)   # the director's
     greens = run(feed, 1, 60, {})
     assert rc.flag == "vsc" and not any(greens) and not [n for n in rc.notices if "TERMINA" in n["text"]], "the track is clear, but it is the director's flag"
+
+
+def _pace_run(j, speeds, punish_from=0.0, lap_m=2000.0):
+    """10 Hz samples of one car on a 2 km lap (pace 60, band 5); `speeds(t)` -> km/h. -> the breaches."""
+    out, p = [], 0.0
+    for i in range(600):
+        t = i * 0.1
+        v = speeds(t)
+        p += v / 3.6 * 0.1 / lap_m
+        out += j.step(t, 7, True, 60, 5, {1: Sample(p, 1, 1, t, 0)}, {1: v}, set(), punish_from=punish_from)
+    return out
+
+
+def test_pace_judge_needs_strikes_in_a_row_not_one_instant():
+    # 2026-11-30: an FCY punished at the first instant under -0.2 s; now only sectors that END under -tol while gaining count, `need` in a row
+    j = PaceDeltaJudge()
+    out = _pace_run(j, lambda t: 75)   # pace + band + 10 km/h for the whole minute: always gaining, always negative
+    assert out and out[0]["strikes"] == 2, out
+    j2 = PaceDeltaJudge()
+    out2 = _pace_run(j2, lambda t: 200 if 10 <= t < 10.4 else 60)   # a burst shorter than a sector, then the pace: one bad sector at most, never two in a row
+    assert not out2, out2
+
+
+def test_pace_judge_keeps_the_credit_banked_in_the_grace():
+    # the screen showed + (credit banked slowing down in the grace) while the judge had reset to 0: driving a little quicker after it was punished with a positive delta on screen
+    j = PaceDeltaJudge()
+    out = _pace_run(j, lambda t: 30 if t < 10 else 67, punish_from=10.0)   # 10 s at half the pace: +3 s credit (capped); then 67 (gains ~0.03 s/s) for 50 s: ~-1.7 s, still positive
+    assert not out, out
+    assert j.state(1)["delta"] > 0, j.state(1)

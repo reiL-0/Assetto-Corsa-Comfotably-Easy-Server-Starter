@@ -138,6 +138,8 @@ def test_neutralization_age_does_not_change_existing_judges(mode, killed, flag, 
         for i in range(225):
             t = 10 + i * .2
             positions = {1: .5, 2: .49 if i < 15 else .51}
+            if judge == "pace":   # (the speed judge only judges at sector lines: the cars must move along the lap)
+                positions = {c: pos + i * .01 for c, pos in positions.items()}
             samples = {c: Sample(pos, 1, 0, t - .2, 0) for c, pos in positions.items()}
             speeds = {1: 100, 2: 100}
             events += getattr(rc, judge + "_tick")(samples, speeds, t, 1000 + t)

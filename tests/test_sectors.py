@@ -262,11 +262,14 @@ def test_the_delta_of_a_speed_banks_at_most_the_credit():
     from app.live.field import Sample
     from app.live.pacejudge import PaceDeltaJudge
 
+    pos = {}
+
     def drive(j, v, t0, secs):
         out, t = [], t0
         for _ in range(round(secs * 5)):
             t += 0.2
-            out += j.step(t, 1, True, 65.0, 0.0, {1: Sample(0.5, 1, 0, t, 0.0)}, {1: v}, set())
+            pos[j] = pos.get(j, 0.5) + v / 3.6 * 0.2 / 2000.0   # (a 2 km lap: a sector is 100 m, ~2.8 s at 130 km/h)
+            out += j.step(t, 1, True, 65.0, 0.0, {1: Sample(pos[j], 1, 0, t, 0.0)}, {1: v}, set())
         return t, out
 
     j = PaceDeltaJudge()
@@ -274,12 +277,12 @@ def test_the_delta_of_a_speed_banks_at_most_the_credit():
     assert out == [] and j.state(1)["delta"] == 3.0, "the credit that can be banked is 3 s"
     t, out = drive(j, 130.0, t, 2.0)   # twice the limit: a second of delta lost for every second
     assert out == [] and abs(j.state(1)["delta"] - 1.0) < 0.1
-    t, out = drive(j, 130.0, t, 2.0)
-    assert len(out) == 1 and out[0]["car"] == 1 and out[0]["delta_s"] <= -0.2, "after 3.2 s over, the credit is spent and he is in breach, once"
-    assert drive(j, 130.0, t, 5.0)[1] == [], "once per flag, car and slot generation"
+    t, out = drive(j, 130.0, t, 8.0)
+    assert len(out) == 1 and out[0]["car"] == 1 and out[0]["delta_s"] <= -0.2 and out[0]["strikes"] == 2, "the credit is spent, two sector lines under -tol in a row: a breach, once"
+    assert drive(j, 130.0, t, 10.0)[1] == [], "once per flag, car and slot generation"
     unlimited = PaceDeltaJudge(credit_s=1e9)
     t2, _ = drive(unlimited, 20.0, 0.0, 30.0)
-    assert drive(unlimited, 130.0, t2, 4.0)[1] == [], "(without the limit the same car would not have been judged: the cap is what is tested)"
+    assert drive(unlimited, 130.0, t2, 10.0)[1] == [], "(without the limit the same car would not have been judged: the cap is what is tested)"
 
 
 def test_the_speed_delta_stands_still_at_the_pace_and_inside_the_tolerance_band():
@@ -360,13 +363,13 @@ def test_an_fcy_proposes_the_severe_penalty_when_the_green_comes_if_the_delta_is
     stay = lambda p: (60 + band + 40) / 3.6   # 40 km/h over the band: the delta falls 0.4 s per second
     _, p = _field(rc, {1: stay, 2: lambda p: 60 / 3.6, 3: stay}, 0.0, 5.0, models, wall0=1000.0, p0={1: 0.3, 2: 0.3, 3: 0.3})
     # car 1 keeps it up for the whole flag; car 3 breaches and then crawls long enough to recover the total
-    out, p = _field(rc, {1: stay, 2: lambda p: 60 / 3.6, 3: stay}, 5.0, 12.0, models, wall0=1006.0, p0=p)
+    out, p = _field(rc, {1: stay, 2: lambda p: 60 / 3.6, 3: stay}, 5.0, 22.0, models, wall0=1006.0, p0=p)   # (a sector of this 4 km track is 200 m, ~7 s: two of them in a row under -tol)
     assert {d["car"] for d in out} == {1, 3}, "both cars breach in the flag (the drive-through)"
-    out, p = _field(rc, {1: stay, 2: lambda p: 60 / 3.6, 3: lambda p: 5 / 3.6}, 17.0, 40.0, models, wall0=1018.0, p0=p)
+    out, p = _field(rc, {1: stay, 2: lambda p: 60 / 3.6, 3: lambda p: 5 / 3.6}, 27.0, 40.0, models, wall0=1028.0, p0=p)
     assert _dues() == [], "nothing until the flag ends"
-    rc.set_flag("green", now=1060.0)
+    rc.set_flag("green", now=1070.0)
     assert _dues() == [("fcy", 0, 1, 10)], "the green: only the car whose total is still negative; car 3 recovered by slowing down, car 2 never lost"
-    rc.set_flag("green", now=1061.0)
+    rc.set_flag("green", now=1071.0)
     assert _dues() == [("fcy", 0, 1, 10)], "a second green does not queue it again"
     rcmod._neutral_dues_pending.clear()
 
@@ -460,19 +463,22 @@ def test_an_fcy_runs_its_delta_from_the_deployment_and_only_punishes_who_is_stil
     from app.live.field import Sample
     from app.live.pacejudge import PaceDeltaJudge
 
+    p = [0.5]
+
     def drive(j, v, t0, secs, punish_from):
         out, t = [], t0
         for _ in range(round(secs * 5)):
             t += 0.2
-            out += j.step(t, 1, True, 65.0, 5.0, {1: Sample(0.5, 1, 0, t, 0.0)}, {1: v}, set(), punish_from)
+            p[0] += v / 3.6 * 0.2 / 2000.0   # (a 2 km lap: a sector is 100 m)
+            out += j.step(t, 1, True, 65.0, 5.0, {1: Sample(p[0], 1, 0, t, 0.0)}, {1: v}, set(), punish_from)
         return t, out
 
     j = PaceDeltaJudge()
     t, out = drive(j, 160.0, 0.0, 10.0, punish_from=20.0)   # braking late inside the grace: far under -tol, and nobody is judged
     assert out == [] and j.state(1)["delta"] < -0.2 and j.totals(1)[1][1] == 0.0, "the delta runs and shows, the total that proposes the severe penalty does not count the grace"
     t, out = drive(j, 65.0, t, 20.0, punish_from=20.0)   # the grace ends and he is at the pace, still in debt: no offence
-    assert out == [] and j.state(1)["delta"] > -0.2, "what was gained inside the grace is shown, never carried into the judging (2026-11-29: penalties right after a VSC)"
-    t, out = drive(j, 160.0, t, 3.0, punish_from=20.0)   # ... but going quick again after the grace is
+    assert out == [] and j.state(1)["delta"] > -0.2, "a debt run up inside the grace is forgiven when it ends (2026-11-29: penalties right after a VSC)"
+    t, out = drive(j, 160.0, t, 8.0, punish_from=20.0)   # ... but going quick again after the grace, sector after sector, is
     assert len(out) == 1 and out[0]["car"] == 1, out
 
 
@@ -489,4 +495,23 @@ def test_an_fcy_interval_that_crosses_the_end_of_the_grace_counts_only_its_part_
     j2.step(9.9, 1, True, 65.0, 0.0, s(9.9), {1: 200.0}, set(), 10.0)
     assert j2.step(10.1, 1, True, 65.0, 0.0, s(10.1), {1: 200.0}, set(), 10.0) == [], "an interval that straddles the end is not a breach yet"
     assert j2.totals(1)[1][1] < 0 and j2.totals(1)[1][1] > -0.2 * 2.1, "only the half after the grace counts"
-    assert len(j2.step(10.3, 1, True, 65.0, 0.0, s(10.3), {1: 200.0}, set(), 10.0)) == 1, "the next full interval is"
+    assert j2.step(10.3, 1, True, 65.0, 0.0, s(10.3), {1: 200.0}, set(), 10.0) == [] and j2.state(1)["delta"] < -0.2, "under -tol for an instant is no breach: only sector lines judge (2026-11-30)"
+
+
+def test_a_vsc_by_sectors_keeps_the_credit_banked_in_the_grace_and_forgives_only_a_debt():
+    # 2026-11-30: the screen showed + while the judge had reset to 0 at the grace's end
+    from app.live.sectors import DeltaJudge
+
+    prof = [4000] * N
+
+    def run(secs_in_grace):
+        j, t, b = DeltaJudge(credit_s=3.0), 0.0, 1
+        j.feed(0, 1, True, 0.0, 1, 0, prof, [("cross", 0, 0.0)], False, punish_from=12.0)
+        for dt in secs_in_grace + [4.0]:   # the sectors of the grace (it ends at t = 12), then one at the minimum across its end
+            t += dt
+            j.feed(t, 1, True, 0.0, 1, 0, prof, [("cross", b, t)], False, punish_from=12.0)
+            b += 1
+        return j.state(1)["delta"]
+
+    assert run([6.0, 6.0]) == 3.0, "4 s banked slowing down in the grace: the credit (3 s) stays"
+    assert run([2.0] * 6) == 0.0, "12 s gained at race speed in the grace: forgiven, not carried"
