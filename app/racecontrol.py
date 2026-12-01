@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -886,6 +886,21 @@ def report_damage(server_id: int, body: DamageIn, sess: SessionDep) -> None:
         rc.damage_report(body.car_id, body.level, time.time())
 
 
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
+class ShadowIn(BaseModel):
+    """What the trainer's game says about itself (shadow mode, app/setupcheck.py `declared`): every field optional, nothing else accepted. Self-declared."""
+    model_config = ConfigDict(extra="forbid")
+    ai: bool | None = None
+    abs: int | None = Field(default=None, ge=0, le=10)
+    tc: int | None = Field(default=None, ge=0, le=10)
+    fuel: Finite | None = Field(default=None, ge=0, le=1000)
+    ballast: Finite | None = Field(default=None, ge=0, le=10000)
+    restrictor: Finite | None = Field(default=None, ge=0, le=1000)
+    dmg: list[Annotated[float, Field(ge=0, le=1e6, allow_inf_nan=False)]] | None = Field(default=None, max_length=5)
+
+
 class SetupIn(BaseModel):
     car_id: int = Field(ge=0, le=255)
     guid: str = Field(pattern=r"^7656119\d{10}$")
@@ -893,6 +908,7 @@ class SetupIn(BaseModel):
     editable: bool | None = None
     state: str | None = Field(default=None, max_length=20)
     hash: str | None = Field(default=None, max_length=16)
+    shadow: ShadowIn | None = None
 
     @field_validator("spinners")
     @classmethod
@@ -915,9 +931,15 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     name = car.get("driver_name") or ""
     fixed_name, fixed, error = setupcheck.fixed_for(server_id, body.car_id)   # (disk, outside any lock)
     verdict = setupcheck.compare(fixed, body.spinners, body.editable, error)
+    shadow = body.shadow.model_dump(exclude_none=True) if body.shadow else {}
+    observed = setupcheck.declared(server_id, body.car_id, shadow)   # (disk, outside any lock)
     occupant = lambda: (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid")
-    if not setupcheck.publish(server_id, body.car_id, body.guid, name, fixed_name, verdict, body.editable, body.state, body.hash, body.spinners, occupant):
+    if not setupcheck.publish(server_id, body.car_id, body.guid, name, fixed_name, verdict, body.editable, body.state, body.hash, body.spinners, occupant, shadow, observed):
         raise HTTPException(409, "that car is not that driver")   # (the slot changed hands while the files were read)
+    if verdict["status"] in ("diff", "editable"):   # the black box: the trace of the car when its report said so (once per kind and driver)
+        inst.acsp.shadow.capture(body.car_id, body.guid, "setup_" + verdict["status"], "report")
+    if any(o["level"] == "odd" for o in observed):
+        inst.acsp.shadow.capture(body.car_id, body.guid, "declared", "report")
     return {"status": verdict["status"]}
 
 
@@ -933,7 +955,23 @@ def setup_reports(server_id: int, sess: SessionDep) -> dict:
     for i, c in cars.items():   # (each car is compared with the same model on the same fixed setup; one whose setup cannot be read is compared with nobody)
         name, _values, error = setupcheck.fixed_for(server_id, i)
         groups[i] = {**c, "setup": f"?unknown-{i}" if error else name}
-    return {"cars": setupcheck.listing(server_id, cars, inst.acsp.gearing.verdicts(groups)), "live_s": setupcheck.LIVE_S}
+    rows = setupcheck.listing(server_id, cars, inst.acsp.gearing.verdicts(groups), inst.acsp.shadow.verdicts())
+    for r in rows:   # the black box of alerts only seen when asked (the trace ends now, not when the gearing went odd: `source` says so)
+        if r["contradiction"]:
+            inst.acsp.shadow.capture(r["car_id"], r["guid"], "contradiction", "query")
+        elif (r.get("gearing") or {}).get("status") == "odd":
+            inst.acsp.shadow.capture(r["car_id"], r["guid"], "gearing", "query")
+    return {"cars": rows, "live_s": setupcheck.LIVE_S}
+
+
+@control_router.get("/blackbox/{car_id}")
+def blackbox(server_id: int, car_id: int, guid: Annotated[str, Query(pattern=r"^7656119\d{10}$")], sess: SessionDep) -> dict:
+    """The frozen traces of a driver (app/live/shadow.py): [{kind, source, at, samples [[wall time, spline, speed m/s, raw gear, rpm, x, z]]}]. Empty when the slot is someone else's now."""
+    _get(sess, server_id)
+    inst = _live(server_id)
+    if not inst:
+        raise HTTPException(409, "server not running or ACSP plugin not connected")
+    return {"captures": inst.acsp.shadow.captures(car_id, guid)}
 
 
 def _control(server_id: int, sess: SessionDep):
