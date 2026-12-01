@@ -407,3 +407,18 @@ def test_the_template_practice_qualify_practice_race_validates():
     s = SessionIn(name="S", track="spa", cars=["gt3"], practice_min=10, qualify_min=8, race_laps=10, sequence=seq, grid_from_qualify=True)
     assert s.grid_from_qualify is True and sessionpatch.layout_for([st.model_dump() for st in s.sequence], [1, 2, 3]) == [0, 1, 0, 2]
     assert SessionIn(name="S", track="spa", cars=["gt3"], practice_min=10, qualify_min=8, race_laps=10, sequence=seq).grid_from_qualify is False
+
+
+def test_the_base_race_follows_the_mode_of_the_sequences_races():
+    # 2026-11-30, server «fun»: a base race of 1 minute under races of 12 laps; acServer kept its «Timed Race» flag and ended each race after lap 1
+    steps = [{"kind": "practice", "name": "P", "time_min": 15}, {"kind": "qualify", "name": "Q", "time_min": 10},
+             {"kind": "race", "name": "R1", "laps": 12, "wait_s": 90}, {"kind": "race", "name": "R2", "laps": 12}]
+    s = SessionIn(name="S", track="spa", cars=["gt3"], practice_min=15, qualify_min=10, race_min=1, sequence=steps)
+    assert (s.race_laps, s.race_min) == (12, 0)
+    timed = [*steps[:2], {"kind": "race", "name": "R1", "time_min": 25}, {"kind": "race", "name": "R2", "time_min": 25}]
+    s = SessionIn(name="S", track="spa", cars=["gt3"], practice_min=15, qualify_min=10, race_laps=8, sequence=timed)
+    assert (s.race_laps, s.race_min) == (0, 25)
+    s = SessionIn(name="S", track="spa", cars=["gt3"], practice_min=15, qualify_min=10, race_laps=8, sequence=steps)
+    assert (s.race_laps, s.race_min) == (8, None)   # the same mode: the base keeps its own length
+    with pytest.raises(ValidationError):   # laps AND time is still refused, not rewritten
+        SessionIn(name="S", track="spa", cars=["gt3"], practice_min=15, qualify_min=10, race_laps=8, race_min=5, sequence=timed)

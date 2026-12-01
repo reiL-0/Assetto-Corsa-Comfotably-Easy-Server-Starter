@@ -244,6 +244,8 @@ class SessionIn(BaseModel):
         races = [st for st in self.sequence if st.kind == "race"]
         if any(r.laps for r in races) and any(not r.laps for r in races):
             raise ValueError("sequence: the races are all by laps or all by time (Content Manager has one flag for the whole list)")
+        if not self.nascar and not (self.race_laps and self.race_min) and bool(races[0].laps) != bool(self.race_laps):   # acServer's «Timed Race» flag is the base [RACE]'s, for every race of the list: a base by time under races by laps ended them after the first lap (TIME=0). The first race gives the base its mode and length
+            self.race_laps, self.race_min = races[0].laps, races[0].time_min
         if self.reversed_grid:
             raise ValueError("sequence: acServer's own reversed grid does not work with a sequence (use grid_from_race)")
         stage_names = [st.name for st in self.sequence if st.stage is not None]
