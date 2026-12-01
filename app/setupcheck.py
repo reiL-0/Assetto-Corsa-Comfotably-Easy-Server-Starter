@@ -207,3 +207,19 @@ def listing(server_id: int, cars: dict, gearing: dict | None = None, shadow: dic
         row["contradiction"] = bool(gear and gear["status"] == "odd" and row.get("fixed") and row["status"] == "ok")   # (not «incomplete»: the gear items may be the ones it did not report)
         out.append(row)
     return out
+
+
+def script_status(server_id, slot, guid, moving_s_ago):
+    with _lock:
+        report = _reports.get((server_id, slot, guid))
+        fresh = bool(report and time.time() - report["at"] <= LIVE_S)
+    return "reporting" if fresh else ("silent" if moving_s_ago is not None and moving_s_ago <= SILENT_S else "idle")
+
+
+def gear_groups(server_id: int, cars: dict) -> dict:
+    """The `cars` of gearing.verdicts(): each car with its fixed setup name (the same grouping /admin/setup uses). Reads disk: call it off the event loop."""
+    groups = {}
+    for i, c in cars.items():
+        name, _values, error = fixed_for(server_id, i)
+        groups[i] = {**c, "setup": f"?unknown-{i}" if error else name}
+    return groups

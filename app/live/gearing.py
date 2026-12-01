@@ -14,6 +14,8 @@ import threading
 import time
 from collections import deque
 
+from app import anticheat_log
+
 MIN_GEAR = 3            # raw ACSP gear: 0 = R, 1 = N, 2 = 1st; from 2nd up
 MAX_GEAR = 10
 MIN_RPM, MIN_SPEED = 2500, 8.0   # rpm, m/s
@@ -29,7 +31,9 @@ WINDOW = 60
 class Gearing:
     """One per ACSP client. observe() runs on the event loop at every CAR_UPDATE; verdicts() runs in a request thread: both under the lock, which guards nothing slow."""
 
-    def __init__(self) -> None:
+    def __init__(self, server_id=None) -> None:
+        self.server_id = server_id
+        self._logged = {}
         self._lock = threading.Lock()
         self._owner: dict[int, str] = {}                    # car slot -> the Steam ID its samples belong to
         self._samples: dict[tuple[int, int], deque] = {}   # (slot, raw gear) -> (time, speed per 1000 rpm)
@@ -122,4 +126,10 @@ class Gearing:
             else:
                 status = "learning"
             out[slot] = {"guid": guid, "status": status, "gears": gears, "compared_with": len(peers_used)}
+            with self._lock:
+                should_log = now - self._logged.get(guid, float("-inf")) >= 60
+                if should_log:
+                    self._logged[guid] = now
+            if should_log:
+                anticheat_log.log(self.server_id, "gear", guid, {"car": model[slot][0], "status": status, "gears": gears, "ratios": {str(g - 1): m for (s, g), (m, n) in med.items() if s == slot}})
         return out

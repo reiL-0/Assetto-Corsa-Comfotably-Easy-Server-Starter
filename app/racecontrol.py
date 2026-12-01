@@ -933,9 +933,21 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     verdict = setupcheck.compare(fixed, body.spinners, body.editable, error)
     shadow = body.shadow.model_dump(exclude_none=True) if body.shadow else {}
     observed = setupcheck.declared(server_id, body.car_id, shadow)   # (disk, outside any lock)
+    try:
+        pos = car.get("pos")
+        in_pits = inst.acsp.in_box(pos, 20) if pos and inst.acsp.pit_anchors else None
+        observed.extend(inst.acsp.shadow.observe_fuel(body.car_id, body.guid, shadow.get("fuel"), in_pits, shadow.get("dmg")))
+    except Exception:
+        log.exception("anti-cheat fuel observation")
     occupant = lambda: (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid")
     if not setupcheck.publish(server_id, body.car_id, body.guid, name, fixed_name, verdict, body.editable, body.state, body.hash, body.spinners, occupant, shadow, observed):
         raise HTTPException(409, "that car is not that driver")   # (the slot changed hands while the files were read)
+    try:
+        from app import anticheat_log
+        keys = [d["key"] for d in verdict["diffs"]]
+        anticheat_log.log(server_id, "setup", body.guid, {"car": car.get("car_model"), "status": verdict["status"], "diff_count": len(keys), "diff_keys": keys})
+    except Exception:
+        log.exception("anti-cheat setup log")
     if verdict["status"] in ("diff", "editable"):   # the black box: the trace of the car when its report said so (once per kind and driver)
         inst.acsp.shadow.capture(body.car_id, body.guid, "setup_" + verdict["status"], "report")
     if any(o["level"] == "odd" for o in observed):
