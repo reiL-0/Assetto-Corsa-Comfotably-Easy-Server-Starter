@@ -22,6 +22,7 @@ from app.config import settings
 from app.live.board import LiveBoard
 from app.live import trackshape
 from app.live.gearing import Gearing
+from app.live.shadow import Shadow
 from app.live.field import Field
 from app.live.tracklen import TrackLength, lookup, oval_known, store_detected
 
@@ -393,6 +394,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.board = LiveBoard()  # live timing table, read by app.live.acsm
         self.field = Field()  # where every car is along the track (laps + spline, unwrapped): the caution procedures read it, app/live/caution.py
         self.gearing = Gearing()   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
+        self.shadow = Shadow()   # anti-cheat shadow mode (app/live/shadow.py): lap clock against ours, position jumps and freezes, the black box; shown at /admin/setup, never acted on
         self.tracer = trackshape.Tracer()  # each car's line in the lap it drives: the quickest clean one draws the track and finds its corners (app/live/trackshape.py)
         self.oval = False          # the layout being raced is an oval (the admin's word, its tags, or the shape of the laps): no danger warning there
         self._oval_known = False   # something has said so (False: still a road layout until the laps show otherwise)
@@ -468,6 +470,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         if t in ("new_session", "session_info"):
             if event.get("session_index") is not None and event.get("session_type") is not None:
                 self.session_types[event["session_index"]] = event["session_type"]
+            if t == "new_session":
+                self.shadow.new_session()
             from app import supervisor   # late: supervisor owns this client and the applied preset snapshot
             from app.live.racecontrol import _lock, state_of
             inst = supervisor.get(self.server_id)
@@ -538,6 +542,8 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self.send(self.restore_when_session_changes[1])   # the shortened session is over: its original length again
                 self.restore_when_session_changes = None
         elif t == "lap_completed":
+            mine0 = next((r for r in event["leaderboard"] if r["car_id"] == event["car_id"]), None)
+            self.shadow.observe_lap(event["car_id"], (self.cars.get(event["car_id"]) or {}).get("driver_guid"), event["laptime_ms"], mine0["laps"] if mine0 else None)
             for row in event["leaderboard"]:
                 cid, laps = row["car_id"], row["laps"]
                 self.field.completed_laps[cid] = max(laps, self.field.completed_laps.get(cid, laps))
@@ -599,7 +605,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self._kick_qualy_banned([event])
         elif t == "connection_closed":
             self.cars.pop(event["car_id"], None)
-            self.gearing.drop(event["car_id"])
+            self.gearing.drop(event["car_id"]); self.shadow.drop(event["car_id"])
             self._anchor_pending.pop(event["car_id"], None)
             from app.live.racecontrol import state_of
             if (rc := state_of(self.server_id, True, self.session)):
@@ -629,6 +635,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         elif t == "car_update":
             self.cars.setdefault(event["car_id"], {}).update(event)
             self.gearing.observe(event["car_id"], self.cars[event["car_id"]].get("driver_guid"), event.get("gear", 0), event.get("rpm", 0), event.get("velocity"))   # (.get: an update without them is no sample)
+            self.shadow.observe_update(event["car_id"], self.cars[event["car_id"]].get("driver_guid"), event.get("pos"), event.get("velocity"), event.get("gear"), event.get("rpm"), event.get("spline_pos"))
             if event["car_id"] in self._anchor_pending:
                 self._learn_anchor(event)
             self._learn_grid_box(event)

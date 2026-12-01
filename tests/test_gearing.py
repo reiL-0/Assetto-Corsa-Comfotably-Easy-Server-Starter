@@ -72,6 +72,8 @@ def test_the_route_compares_nobody_when_the_entry_list_cannot_be_read(monkeypatc
     class Acsp:
         cars = {1: {"driver_guid": "76561190000000001", "car_model": "gt3"}, 2: {"driver_guid": "76561190000000002", "car_model": "gt3"}}
         gearing = FakeGearing()
+        from app.live.shadow import Shadow
+        shadow = Shadow()
 
     class Inst:
         acsp = Acsp()

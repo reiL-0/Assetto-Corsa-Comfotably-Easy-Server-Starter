@@ -66,8 +66,8 @@ def _cached(path: Path, read) -> dict | None:
     return value
 
 
-def _entry_setups(text: str) -> dict | None:
-    """{car slot: FIXED_SETUP} of an entry_list.ini."""
+def _entry_rows(text: str) -> dict | None:
+    """{car slot: {FIXED_SETUP, BALLAST, RESTRICTOR}} of an entry_list.ini (the keys it has, stripped)."""
     p = _parser()
     try:
         p.read_string(text)
@@ -75,19 +75,32 @@ def _entry_setups(text: str) -> dict | None:
         return None
     out = {}
     for sec in p.sections():
-        m = re.fullmatch(r"CAR_(\d{1,3})", sec)
-        fixed = (p[sec].get("FIXED_SETUP") or "").strip() if m else ""
-        if fixed:
-            out[int(m.group(1))] = fixed
+        if m := re.fullmatch(r"CAR_(\d{1,3})", sec):
+            out[int(m.group(1))] = {k: (p[sec].get(k) or "").strip() for k in ("FIXED_SETUP", "BALLAST", "RESTRICTOR") if p[sec].get(k) is not None}
     return out
+
+
+def _server_rules(text: str) -> dict | None:
+    """{ABS_ALLOWED, TC_ALLOWED} of a server_cfg.ini [SERVER] (0 off, 1 factory, 2 forced on), the ones it has as integers."""
+    p = _parser()
+    try:
+        p.read_string(text)
+    except configparser.Error:
+        return None
+    sec = p["SERVER"] if p.has_section("SERVER") else {}
+    return {k: int(v) for k in ("ABS_ALLOWED", "TC_ALLOWED") if re.fullmatch(r"\d", v := (sec.get(k) or "").strip())}
+
+
+def _instance_cfg(server_id: int, name: str) -> Path:
+    return Path(settings.data_dir) / "instances" / str(server_id) / "cfg" / name
 
 
 def fixed_for(server_id: int, car_id: int) -> tuple[str | None, dict | None, str | None]:
     """(setup name, its values, error) of the slot: (None, None, None) when the slot has no fixed setup. Reads disk: call it outside any lock."""
-    entries = _cached(Path(settings.data_dir) / "instances" / str(server_id) / "cfg" / "entry_list.ini", _entry_setups)
+    entries = _cached(_instance_cfg(server_id, "entry_list.ini"), _entry_rows)
     if entries is None:
         return None, None, "entry_list.ini unreadable"
-    name = entries.get(car_id)
+    name = (entries.get(car_id) or {}).get("FIXED_SETUP")
     if not name:
         return None, None, None
     if not SETUP_FILE.fullmatch(name):
@@ -124,22 +137,49 @@ def compare(fixed: dict | None, reported: dict, editable: bool | None, error: st
     return out
 
 
-def publish(server_id: int, car_id: int, guid: str, name: str, fixed_name: str | None, verdict: dict, editable, state, digest, spinners: dict, occupant) -> bool:
+def declared(server_id: int, car_id: int, d: dict | None) -> list[dict]:
+    """Shadow mode (phase 2): what the driver's own game says about itself (the trainer's `shadow` object) against what the server allows that slot. [{key, level, reported, allowed}]:
+    level `odd` = the game itself says it breaks a rule of this server (AI driving the car; ABS / TC on where server_cfg.ini says 0); `info` = to look at, units unverified in a real client
+    (ballast / restrictor against the slot's entry). Self-declared: a client that cheats can also send the right values; one that sends the wrong ones is worth a look. Reads disk: no lock held."""
+    if not d:
+        return []
+    out = []
+    if d.get("ai") is True:
+        out.append({"key": "ai", "level": "odd", "reported": True, "allowed": False})
+    rules = _cached(_instance_cfg(server_id, "server_cfg.ini"), _server_rules) or {}
+    for key, rule in (("abs", "ABS_ALLOWED"), ("tc", "TC_ALLOWED")):
+        if isinstance(d.get(key), int) and d[key] > 0 and rules.get(rule) == 0:
+            out.append({"key": key, "level": "odd", "reported": d[key], "allowed": 0})
+    entry = (_cached(_instance_cfg(server_id, "entry_list.ini"), _entry_rows) or {}).get(car_id) or {}
+    for key, ini in (("ballast", "BALLAST"), ("restrictor", "RESTRICTOR")):
+        want = entry.get(ini) or "0"
+        if isinstance(d.get(key), (int, float)) and re.fullmatch(r"\d{1,5}(\.\d+)?", want) and abs(d[key] - float(want)) > 1:
+            out.append({"key": key, "level": "info", "reported": d[key], "allowed": float(want)})
+    return out
+
+
+def publish(server_id: int, car_id: int, guid: str, name: str, fixed_name: str | None, verdict: dict, editable, state, digest, spinners: dict, occupant, shadow: dict | None = None, observed: list | None = None) -> bool:
     """Keep the result unless the slot is no longer that Steam ID's (`occupant()` = who is in it now, read just before writing): a late report of the previous driver never replaces the new one's.
     (The ACSP event loop does not take this lock, so the check is not atomic; it does not need to be: each driver has its own key, and listing() reads the current occupant's.)"""
     with _lock:
         if occupant() != guid:
             return False
-        _reports[(server_id, car_id, guid)] = {"guid": guid, "name": name, "fixed": fixed_name, **verdict, "editable": editable, "state": state, "hash": digest, "spinners": dict(spinners), "at": time.time()}
+        _reports[(server_id, car_id, guid)] = {"guid": guid, "name": name, "fixed": fixed_name, **verdict, "editable": editable, "state": state, "hash": digest, "spinners": dict(spinners),
+                                               "declared": dict(shadow or {}), "observed": list(observed or []), "at": time.time()}
     return True
 
 
-def listing(server_id: int, cars: dict, gearing: dict | None = None) -> list[dict]:
+SILENT_S = 20   # s: a car the server saw rolling this recently with no fresh report = our script is silent (missing data: never a verdict)
+
+
+def listing(server_id: int, cars: dict, gearing: dict | None = None, shadow: dict | None = None) -> list[dict]:
     """Every connected car of the server (`cars` = the ACSP client's {slot: {driver_guid, driver_name}}), with its last live report, or `no_report` when its slot has a fixed setup and nothing fresh came.
     `gearing` = app/live/gearing.py verdicts ({slot: {guid, status, gears, ...}}): each row gets it as `gearing` (its own field: it never replaces the setup's status) and `contradiction` when the
-    signed setup says it matches while the wire shows another gearing; a car with no fixed setup and no report is listed only when its gearing is odd (information)."""
+    signed setup says it matches while the wire shows another gearing; a car with no fixed setup and no report is listed only when its gearing is odd (information).
+    `shadow` = app/live/shadow.py verdicts (shadow mode, phase 2): each row gets it as `shadow` and `script` = reporting | silent (rolling, nothing from our script) | idle; a car
+    with no fixed setup and no report is also listed when it is silent or its clock / signal is odd."""
     now = time.time()
-    gearing = gearing or {}
+    gearing, shadow = gearing or {}, shadow or {}
     with _lock:
         for k in [k for k, v in _reports.items() if now - v["at"] > LIVE_S]:
             del _reports[k]
@@ -151,15 +191,19 @@ def listing(server_id: int, cars: dict, gearing: dict | None = None) -> list[dic
             continue
         gear = gearing.get(slot) if (gearing.get(slot) or {}).get("guid") == guid else None   # (the gearing of the slot's previous driver is not this one's)
         rep = got.get((slot, guid))   # (a report of the slot's previous driver is not this one's)
+        sh = shadow.get(slot) if (shadow.get(slot) or {}).get("guid") == guid else None
+        ago = (sh or {}).get("moving_s_ago")
+        script = "reporting" if rep else ("silent" if ago is not None and ago <= SILENT_S else "idle")
+        wire_odd = bool(sh and (sh["clock"]["status"] == "odd" or sh["signal"]["status"] == "odd"))
         if rep:
             row = {"car_id": slot, **rep, "age_s": round(now - rep.pop("at"), 1)}
         else:
             fixed_name, _values, error = fixed_for(server_id, slot)
-            if not (fixed_name or error or (gear and gear["status"] == "odd")):
+            if not (fixed_name or error or (gear and gear["status"] == "odd") or script == "silent" or wire_odd):
                 continue
             row = {"car_id": slot, "guid": guid, "name": car.get("driver_name") or "", "fixed": fixed_name, "status": "no_report" if (fixed_name or error) else "free", "error": error,
-                   "diffs": [], "cockpit": [], "missing": [], "compared": 0, "age_s": None}
-        row["gearing"] = gear
+                   "diffs": [], "cockpit": [], "missing": [], "compared": 0, "age_s": None, "declared": {}, "observed": []}
+        row["gearing"], row["shadow"], row["script"] = gear, sh, script
         row["contradiction"] = bool(gear and gear["status"] == "odd" and row.get("fixed") and row["status"] == "ok")   # (not «incomplete»: the gear items may be the ones it did not report)
         out.append(row)
     return out
