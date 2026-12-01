@@ -185,3 +185,19 @@ def test_the_grid_past_the_line_forms_too(live, monkeypatch):
         assert rc.formation_tick({3: S(1.02), 4: S(0.98)}, {3: 0.0, 4: 0.0}) == [] and rc._f1["phase"] == "count"
     finally:
         live_rc.FORMATION_MODE.pop(sid, None)
+
+
+def test_crossing_the_line_in_the_regroup_is_no_green_in_an_f1_start(live, monkeypatch):
+    """The NASCAR rolling start's green at the line (pace car in, a competitor crosses) must not end an F1 formation: on 2026-12-01 it did, as the leader crossed the line on the way
+    to a grid past it, so the boxes vanished from the hubs and the race went off rolling."""
+    sid, client, sent, rc, t, inst = _formed(live, monkeypatch)
+    S = lambda p: SimpleNamespace(progress=p)
+    try:
+        assert adapter.rolling_start(rc, client.cars) is True
+        assert rc.formation_tick({3: S(0.8), 4: S(0.78)}, {3: 80.0, 4: 80.0}) == [("regroup",)]
+        rc.pace_car_pitted = True   # (also with a pace car already in the pits)
+        assert rc.formation_green(3, False) is False and rc.formation_green(3, False) is False
+        assert rc.formation and rc.f1_phase() == "regroup" and rc.flag == "yellow"
+        assert adapter._grid_box(sid, inst), "the hubs keep drawing the boxes"
+    finally:
+        live_rc.FORMATION_MODE.pop(sid, None)
