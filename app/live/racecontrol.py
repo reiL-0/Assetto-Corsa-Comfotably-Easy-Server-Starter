@@ -2015,7 +2015,7 @@ class RaceControl:
             active = self.flag in SLOWING and bool(self.pace_kmh)   # (the speed delta runs from the deployment too: only the punishment waits for the grace, `punish_from`)
             # every car is judged by a delta: by sectors when its model has a reference lap, else by its own speed against a virtual car at the limit
             nolap = {c: s for c, s in samples.items() if c != pc and self.vsc_profiles.get(models.get(c)) is None}   # (a car whose model has no reference lap is judged by its speed against a virtual car at the flag's pace: in a VSC too, so every car is judged and what its screen shows is what counts -- 2026-11-29, owner)
-            found += [{**d, "kind": "delta"} for d in self.pacedelta.step(mono, self.vsc_id, active, self.pace_kmh or 0, self.tolerance_kmh, nolap, {c: v for c, v in speeds.items() if c in nolap}, in_pit, punish_from)]
+            found += [{**d, "kind": "delta"} for d in self.pacedelta.step(mono, self.vsc_id, active, self.pace_kmh or 0, self.tolerance_kmh, nolap, {c: v for c, v in speeds.items() if c in nolap}, in_pit, punish_from, self.vsc_penalty.get("warnings"))]
             for t in self.deltajudge.take_trail():
                 self.audit("delta_sector", flag=self.flag, vsc=self.vsc_id, executed=False, **t)   # (one flat event per sector a car finished, with the delta the judge held: a list would be cut by raceaudit's 32 items / 256 nodes)
             if not found:
