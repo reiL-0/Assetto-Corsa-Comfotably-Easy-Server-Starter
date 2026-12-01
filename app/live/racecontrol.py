@@ -728,7 +728,7 @@ class RaceControl:
     def formation_green(self, car: int, alone: bool) -> bool:
         """After the 'one to go' of the formation: the green when the pace car is in the pit lane and a competitor crosses the line (alone on the track: when the pace car arrives)."""
         with _lock:
-            if not (self.formation and self.pace_car_in):
+            if not (self.formation and self.pace_car_in) or self._f1 is not None:   # (an F1 start has no green at the line: the field stops on the grid and its green is `formation_go` / the restart)
                 return False
             if (car == self.pace_car) != alone:
                 return False
