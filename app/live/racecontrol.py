@@ -1345,7 +1345,10 @@ class RaceControl:
         with _lock:
             if not self.caution:
                 return None
-            plan = self.caution.call_restart(self.without_pace_car(progress))
+            c, now = self.caution, self.clock.time()
+            exits = self._pit_exits(c)
+            line = c.line_up({car for car, t in self._pit_seen.items() if now - t < PIT_CLEAR}, exits) if c.pace_only and self._is_race() else None
+            plan = c.call_restart(self.without_pace_car(progress), exits=exits, line=line)
             if to_go == 2 and not self.pace_car_in:   # one more lap behind the pace car: caution_lap makes it the "one to go"
                 self.one_more = True
             elif not self.pace_car_in:   # (a second "to go" does not forget that the pace car already pitted)
@@ -1356,6 +1359,15 @@ class RaceControl:
             log.info("restart plan: order=%s waved=%s choosers=%s pace_car=%s", plan[0], plan[1], sorted(plan[2]), self.pace_car)
             return plan
 
+    def _pit_exits(self, c) -> list[int]:
+        """The cars that pitted under caution `c`, in the order they left the pit lane: by the hub's LAST pit-lane report, the ones still in the lane (a report in the last PIT_CLEAR s) after every car that is
+        out. None after a red flag (`keep_frozen`): its restart is the reference grid, all of them come out of the pits."""
+        if c.keep_frozen:
+            return []
+        now = self.clock.time()
+        last = lambda car: self._pit_seen.get(car, float("-inf"))
+        return sorted(c.pitted, key=lambda car: (now - last(car) < PIT_CLEAR, last(car)))
+
     def line_up(self, progress: dict[int, float]) -> tuple[list[int], dict[int, int]]:
         """(the order the field restarts in as it stands, {car lining up too early: the car to line up behind}) under a caution of a race; empty otherwise. The pit lane report of the last seconds moves a car to the tail."""
         with _lock:
@@ -1363,7 +1375,7 @@ class RaceControl:
             if not c or not self._is_race():
                 return [], {}
             now = self.clock.time()
-            order = c.line_up({car for car, t in self._pit_seen.items() if now - t < PIT_CLEAR})
+            order = [car for car in c.restart if car not in c.gone] if c.restart else c.line_up({car for car, t in self._pit_seen.items() if now - t < PIT_CLEAR}, self._pit_exits(c))   # (after the "to go" the line is the restart that was called: what is said is what happens)
             pace = progress.get(self.pace_car) if self._pace_leads() else None
             return order, c.early_formers(self.without_pace_car(progress), pace, order)
 

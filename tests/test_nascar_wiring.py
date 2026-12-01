@@ -1888,3 +1888,34 @@ def test_deploying_the_pace_car_over_http_ends_a_vsc_keeps_the_caution_and_says_
     assert rc.caution is caution, 'the caution of the VSC goes on behind the pace car (same frozen order)'
     assert rc.pace_kmh is None and rc.vsc_start == 0.0 and vsc and rc.vsc_id == 0, 'the VSC is over: no pace, no delta, no VSC id for the hubs'
     assert any(t.startswith('BANDERA AMARILLA') for t in _break_notices(rc)), 'the drivers are told the yellow'
+
+
+def test_a_race_without_nascar_restarts_in_the_announced_line_and_the_pit_group_goes_by_pit_exit():
+    # 2026-11-30, server 6: the leader was in the pits at the yellow, then every car pitted; the notices said one order (pit group by the frozen order)
+    # and the restart came out in the order of the moment. Now: the pit group lines up by who left the pit lane first, and the restart is that line.
+    from app.live.field import Field
+
+    field = Field()
+    for car, p in ((6, 5.90), (5, 5.85), (8, 5.80), (3, 5.70), (2, 5.50)):
+        field.update(car, p % 1.0, int(p))
+    rc = live_rc.RaceControl({'session_type': 3})
+    rc.set_pace_car(9, 120, 'g9')
+    t = rc.clock.time()
+    rc.report_pit(6, True, t - 1)   # the leader is in the pit lane when the yellow comes out
+    rc.set_flag('yellow', field=field)
+    assert rc.caution and rc.caution.pace_only and rc.nascar is None
+    for i, car in enumerate((5, 8, 3, 2)):   # then they all pit; they leave in the order 2, 3, 5, 8 (the last report is the exit)
+        rc.report_pit(car, True, t - 300)
+    for i, car in enumerate((2, 3, 5, 8)):
+        rc._pit_seen[car] = t - 200 + i
+    rc._pit_seen[6] = t - 100   # the leader of the yellow stayed in the pits the longest
+    order, _ = rc.line_up(field.snapshot())
+    assert order == [2, 3, 5, 8, 6], order
+    rc._pit_seen[3] = rc.clock.time()   # 3 is back in the pit lane now (an older last report than nobody's): it is not out, so it goes behind every car that is
+    assert rc.line_up(field.snapshot())[0] == [2, 5, 8, 6, 3]
+    rc._pit_seen[3] = t - 199
+    field.update(6, 0.99, 6)   # physically the old leader is first on the track now: the order of the moment is not the restart
+    plan = rc.restart_plan(field.snapshot())
+    assert plan[0] == [2, 3, 5, 8, 6], plan
+    rc._pit_seen[2] = rc.clock.time()   # after the "to go" the line said is the restart that was called, whatever happens in the pits
+    assert rc.line_up(field.snapshot())[0] == [2, 3, 5, 8, 6]
