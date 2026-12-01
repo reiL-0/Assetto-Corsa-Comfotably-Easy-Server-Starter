@@ -393,8 +393,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.finish_flag_pending = False   # the winner was named under a caution: the chequered flag waits for the green
         self.board = LiveBoard()  # live timing table, read by app.live.acsm
         self.field = Field()  # where every car is along the track (laps + spline, unwrapped): the caution procedures read it, app/live/caution.py
-        self.gearing = Gearing()   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
-        self.shadow = Shadow()   # anti-cheat shadow mode (app/live/shadow.py): lap clock against ours, position jumps and freezes, the black box; shown at /admin/setup, never acted on
+        self.gearing = Gearing(server_id)   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
+        self.shadow = Shadow(server_id)   # anti-cheat shadow mode (app/live/shadow.py): lap clock against ours, position jumps and freezes, the black box; shown at /admin/setup, never acted on
         self.tracer = trackshape.Tracer()  # each car's line in the lap it drives: the quickest clean one draws the track and finds its corners (app/live/trackshape.py)
         self.oval = False          # the layout being raced is an oval (the admin's word, its tags, or the shape of the laps): no danger warning there
         self._oval_known = False   # something has said so (False: still a road layout until the laps show otherwise)
@@ -406,6 +406,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._asked: dict[int, str] = {}   # car_id -> the GUID that sat in the slot when `sweep` asked about it (an empty answer only closes THAT driver)
         self._claim_last: dict[int, float] = {}  # car_id -> monotonic time of the last automatic-token request answered (see `_claim_issue`)
         self._claim_tasks: set[asyncio.Task] = set()
+        self._anticheat_snap = 0.0
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = transport  # type: ignore[assignment]
@@ -628,6 +629,12 @@ class ACSPClient(asyncio.DatagramProtocol):
             from app import knockoutlive   # (the same as a connection: a manager that came back during Q1 learns who is there)
             knockoutlive.on_connection(self, str(event["driver_guid"]), str(event.get("driver_name") or ""))
         elif t == "client_event":
+            if event.get("event_type") in (COLLISION_WITH_CAR, COLLISION_WITH_ENV):
+                try:
+                    cid = event["car_id"]
+                    self.shadow.observe_impact(cid, (self.cars.get(cid) or {}).get("driver_guid"))
+                except Exception:
+                    log.exception("anti-cheat impact observation")
             from app.live.racecontrol import state_of   # (late, like the others)
             rc = state_of(self.server_id, True, self.session)
             if rc:
@@ -802,6 +809,25 @@ class ACSPClient(asyncio.DatagramProtocol):
         think are taken; the answer for an empty one closes the car in `_apply`."""
         while True:
             await asyncio.sleep(SWEEP_S)
+            try:
+                from app import anticheat_log, setupcheck
+                if time.monotonic() - self._anticheat_snap >= 60:
+                    self._anticheat_snap = time.monotonic()
+                    cars = {i: dict(c) for i, c in list(self.cars.items())}
+                    shadows = self.shadow.verdicts()
+                    await asyncio.to_thread(lambda: self.gearing.verdicts(setupcheck.gear_groups(self.server_id, cars)))   # (logs the gearing of each car: it was only measured when /admin/setup asked)
+                    for i, car in cars.items():
+                        guid = car.get("driver_guid")
+                        if not guid:
+                            continue
+                        sh = shadows.get(i) or {}
+                        if sh.get("guid") != guid:
+                            sh = {}
+                        script = setupcheck.script_status(self.server_id, i, guid, sh.get("moving_s_ago"))
+                        anticheat_log.log(self.server_id, "snap", guid, {"car": car.get("car_model"), "clock": sh.get("clock"), "signal": sh.get("signal"), "script": script})
+                await asyncio.to_thread(anticheat_log.flush)
+            except Exception:
+                log.exception("anti-cheat calibration sweep")
             for car_id, car in list(self.cars.items()):
                 self._asked[car_id] = car.get("driver_guid")
                 self.send(encode_get_car_info(car_id))

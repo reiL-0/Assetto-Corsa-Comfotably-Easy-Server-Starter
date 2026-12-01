@@ -20,6 +20,8 @@ import threading
 import time
 from collections import deque
 
+from app import anticheat_log
+
 RING_S = 30.0            # s of CAR_UPDATE kept per car (about 150 at 5 a second)
 RING_MAX = 400           # samples, whatever the rate
 MAX_CAPTURES = 8         # frozen traces per driver (one per kind: there are 7)
@@ -37,10 +39,13 @@ SIGNAL_ODD = 3           # events in the window = odd
 
 
 class _Car:
-    __slots__ = ("guid", "ring", "laps", "lap_at", "max_gap", "ratios", "events", "frozen_at", "freeze_counted", "moving_at", "captures", "clock_odd", "signal_odd")
+    __slots__ = ("guid", "ring", "laps", "lap_at", "max_gap", "ratios", "events", "frozen_at", "freeze_counted", "moving_at", "captures", "clock_odd", "signal_odd", "fuel", "fuel_lap", "fuel_base", "fuel_alerts", "damage", "damage_impact")
 
     def __init__(self, guid: str) -> None:
         self.guid = guid
+        self.fuel = self.fuel_lap = self.fuel_base = None
+        self.fuel_alerts = set()
+        self.damage = self.damage_impact = None
         self.ring: deque = deque(maxlen=RING_MAX)   # (wall time, mono, spline, speed, gear, rpm, x, z)
         self.laps: int | None = None                # laps at the last crossing
         self.lap_at: float | None = None            # monotonic time of the last crossing
@@ -63,7 +68,8 @@ def _speed(velocity) -> float:
 
 
 class Shadow:
-    def __init__(self) -> None:
+    def __init__(self, server_id=None) -> None:
+        self.server_id = server_id
         self._lock = threading.Lock()
         self._cars: dict[int, _Car] = {}
 
@@ -145,6 +151,7 @@ class Shadow:
                 wall = mono - c.lap_at
                 if wall > 0:
                     c.ratios.append(lap_s / wall)
+                    anticheat_log.log(self.server_id, "lap", guid, {"lap_s": lap_s, "wall_s": wall, "ratio": lap_s / wall})
                     if len(c.ratios) >= CLOCK_MIN and abs(statistics.median(c.ratios) - 1) > CLOCK_TOL and not c.clock_odd:
                         c.clock_odd = True
                         self._capture(c, "clock", "wire")
@@ -153,6 +160,7 @@ class Shadow:
     def _capture(self, c: _Car, kind: str, source: str) -> None:
         if len(c.captures) >= MAX_CAPTURES or any(x["kind"] == kind for x in c.captures):
             return
+        anticheat_log.log(self.server_id, "alert", c.guid, {"kind": kind}, real_guid=c.guid)
         c.captures.append({"kind": kind, "source": source, "at": time.time(),
                            "samples": [[round(w, 2), None if s is None else round(s, 4), round(v, 2), g, r, round(x, 1), round(z, 1)] for w, _m, s, v, g, r, x, z in c.ring]})
 
@@ -162,6 +170,43 @@ class Shadow:
             c = self._cars.get(car_id)
             if c is not None and c.guid == guid:
                 self._capture(c, kind, source)
+
+    def observe_impact(self, car_id, guid):
+        with self._lock:
+            c = self._cars.get(car_id)
+            if c and c.guid == guid and c.ring and c.ring[-1][3] >= 15 and c.damage is not None:
+                c.damage_impact = list(c.damage)
+
+    def observe_fuel(self, car_id, guid, fuel, in_pits, damage=None):
+        """Return informative observations from self-reported fuel and server laps."""
+        with self._lock:
+            c = self._car(car_id, guid)
+            speed = c.ring[-1][3] if c.ring else None
+            moving = speed is not None and speed > MOVING_MS
+            kinds = []
+            if damage is not None:
+                if c.damage_impact is not None and damage == c.damage_impact:
+                    kinds.append("damage_frozen")
+                c.damage_impact = None
+                c.damage = list(damage)
+            if fuel is None:
+                for kind in kinds:
+                    anticheat_log.log(self.server_id, "alert", guid, {"kind": kind, "level": "info"}, real_guid=guid)
+                return [{"key": kind, "level": "info"} for kind in kinds]
+            if c.fuel is not None and fuel > c.fuel + 0.05 and (moving or in_pits is False):
+                kinds.append("refuel_moving")
+            if not moving or c.laps is None:
+                c.fuel_base = c.fuel_lap = None
+            elif c.fuel_base is None or abs(fuel - c.fuel_base) > 0.05 or c.laps < c.fuel_lap:
+                c.fuel_base, c.fuel_lap = fuel, c.laps
+                c.fuel_alerts.discard("fuel_frozen")
+            elif c.laps - c.fuel_lap >= 3 and "fuel_frozen" not in c.fuel_alerts:
+                kinds.append("fuel_frozen")
+            c.fuel = fuel
+            c.fuel_alerts.update(kinds)
+            for kind in kinds:
+                anticheat_log.log(self.server_id, "alert", guid, {"kind": kind, "level": "info"}, real_guid=guid)
+            return [{"key": kind, "level": "info"} for kind in kinds]
 
     def captures(self, car_id: int, guid: str) -> list[dict]:
         """The driver's frozen traces, samples included: [wall time, spline, speed m/s, raw gear, rpm, x, z]."""
