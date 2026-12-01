@@ -21,6 +21,7 @@ from app import csp, metrics
 from app.config import settings
 from app.live.board import LiveBoard
 from app.live import trackshape
+from app.live.gearing import Gearing
 from app.live.field import Field
 from app.live.tracklen import TrackLength, lookup, oval_known, store_detected
 
@@ -391,6 +392,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.finish_flag_pending = False   # the winner was named under a caution: the chequered flag waits for the green
         self.board = LiveBoard()  # live timing table, read by app.live.acsm
         self.field = Field()  # where every car is along the track (laps + spline, unwrapped): the caution procedures read it, app/live/caution.py
+        self.gearing = Gearing()   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
         self.tracer = trackshape.Tracer()  # each car's line in the lap it drives: the quickest clean one draws the track and finds its corners (app/live/trackshape.py)
         self.oval = False          # the layout being raced is an oval (the admin's word, its tags, or the shape of the laps): no danger warning there
         self._oval_known = False   # something has said so (False: still a road layout until the laps show otherwise)
@@ -597,6 +599,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self._kick_qualy_banned([event])
         elif t == "connection_closed":
             self.cars.pop(event["car_id"], None)
+            self.gearing.drop(event["car_id"])
             self._anchor_pending.pop(event["car_id"], None)
             from app.live.racecontrol import state_of
             if (rc := state_of(self.server_id, True, self.session)):
@@ -625,6 +628,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 rc.contact(time.time(), event["car_id"], event["other_car_id"], event["speed"])
         elif t == "car_update":
             self.cars.setdefault(event["car_id"], {}).update(event)
+            self.gearing.observe(event["car_id"], self.cars[event["car_id"]].get("driver_guid"), event.get("gear", 0), event.get("rpm", 0), event.get("velocity"))   # (.get: an update without them is no sample)
             if event["car_id"] in self._anchor_pending:
                 self._learn_anchor(event)
             self._learn_grid_box(event)

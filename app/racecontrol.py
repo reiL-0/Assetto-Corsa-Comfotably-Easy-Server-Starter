@@ -929,7 +929,11 @@ def setup_reports(server_id: int, sess: SessionDep) -> dict:
     if not inst:
         raise HTTPException(409, "server not running or ACSP plugin not connected")
     cars = {i: dict(c) for i, c in list(inst.acsp.cars.items())}   # (a copy: the event loop changes it)
-    return {"cars": setupcheck.listing(server_id, cars), "live_s": setupcheck.LIVE_S}
+    groups = {}
+    for i, c in cars.items():   # (each car is compared with the same model on the same fixed setup; one whose setup cannot be read is compared with nobody)
+        name, _values, error = setupcheck.fixed_for(server_id, i)
+        groups[i] = {**c, "setup": f"?unknown-{i}" if error else name}
+    return {"cars": setupcheck.listing(server_id, cars, inst.acsp.gearing.verdicts(groups)), "live_s": setupcheck.LIVE_S}
 
 
 def _control(server_id: int, sess: SessionDep):

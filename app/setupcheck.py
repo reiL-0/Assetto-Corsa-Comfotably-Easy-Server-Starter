@@ -134,9 +134,12 @@ def publish(server_id: int, car_id: int, guid: str, name: str, fixed_name: str |
     return True
 
 
-def listing(server_id: int, cars: dict) -> list[dict]:
-    """Every connected car of the server (`cars` = the ACSP client's {slot: {driver_guid, driver_name}}), with its last live report, or `no_report` when its slot has a fixed setup and nothing fresh came."""
+def listing(server_id: int, cars: dict, gearing: dict | None = None) -> list[dict]:
+    """Every connected car of the server (`cars` = the ACSP client's {slot: {driver_guid, driver_name}}), with its last live report, or `no_report` when its slot has a fixed setup and nothing fresh came.
+    `gearing` = app/live/gearing.py verdicts ({slot: {guid, status, gears, ...}}): each row gets it as `gearing` (its own field: it never replaces the setup's status) and `contradiction` when the
+    signed setup says it matches while the wire shows another gearing; a car with no fixed setup and no report is listed only when its gearing is odd (information)."""
     now = time.time()
+    gearing = gearing or {}
     with _lock:
         for k in [k for k, v in _reports.items() if now - v["at"] > LIVE_S]:
             del _reports[k]
@@ -146,11 +149,17 @@ def listing(server_id: int, cars: dict) -> list[dict]:
         guid = (car or {}).get("driver_guid")
         if not guid:
             continue
+        gear = gearing.get(slot) if (gearing.get(slot) or {}).get("guid") == guid else None   # (the gearing of the slot's previous driver is not this one's)
         rep = got.get((slot, guid))   # (a report of the slot's previous driver is not this one's)
         if rep:
-            out.append({"car_id": slot, **rep, "age_s": round(now - rep.pop("at"), 1)})
-            continue
-        fixed_name, _values, error = fixed_for(server_id, slot)
-        if fixed_name or error:
-            out.append({"car_id": slot, "guid": guid, "name": car.get("driver_name") or "", "fixed": fixed_name, "status": "no_report", "error": error, "diffs": [], "cockpit": [], "missing": [], "compared": 0, "age_s": None})
+            row = {"car_id": slot, **rep, "age_s": round(now - rep.pop("at"), 1)}
+        else:
+            fixed_name, _values, error = fixed_for(server_id, slot)
+            if not (fixed_name or error or (gear and gear["status"] == "odd")):
+                continue
+            row = {"car_id": slot, "guid": guid, "name": car.get("driver_name") or "", "fixed": fixed_name, "status": "no_report" if (fixed_name or error) else "free", "error": error,
+                   "diffs": [], "cockpit": [], "missing": [], "compared": 0, "age_s": None}
+        row["gearing"] = gear
+        row["contradiction"] = bool(gear and gear["status"] == "odd" and row.get("fixed") and row["status"] == "ok")   # (not «incomplete»: the gear items may be the ones it did not report)
+        out.append(row)
     return out
