@@ -32,11 +32,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import supervisor
+from app import setupcheck, supervisor
 from app.services import server_service
 from app.auth import CurrentUser, require, require_any
 from app.config import settings
@@ -882,6 +882,52 @@ def report_damage(server_id: int, body: DamageIn, sess: SessionDep) -> None:
     rc = state_of(server_id, True, inst.acsp.session)
     if rc:
         rc.damage_report(body.car_id, body.level, time.time())
+
+
+class SetupIn(BaseModel):
+    car_id: int = Field(ge=0, le=255)
+    guid: str = Field(pattern=r"^7656119\d{10}$")
+    spinners: dict[str, int] = Field(max_length=400)
+    editable: bool | None = None
+    state: str | None = Field(default=None, max_length=20)
+    hash: str | None = Field(default=None, max_length=16)
+
+    @field_validator("spinners")
+    @classmethod
+    def _names(cls, v: dict[str, int]) -> dict[str, int]:
+        for k, n in v.items():
+            if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,40}", k) or abs(n) > 10_000_000:
+                raise ValueError(f"bad setup item {k!r}")
+        return v
+
+
+@state_router.post("/race-control/setup-report", status_code=200, dependencies=[Depends(require_any("reporter", "admin"))])   # (only the website reports: a driver's token could name anyone's Steam ID)
+def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
+    """The CSP trainer of a car says what its setup is (`ac.getSetupSpinners()`), forwarded by the website, which found the car from the driver's telemetry token (the Steam ID). Compared against the
+    fixed setup of that slot (app/setupcheck.py). 409 when the slot is not that Steam ID's. Answers the verdict's status. Self-declared evidence: nothing is decided here."""
+    _get(sess, server_id)
+    inst = _live(server_id)
+    car = inst.acsp.cars.get(body.car_id) if inst else None
+    if not car or car.get("driver_guid") != body.guid:
+        raise HTTPException(409, "that car is not that driver")
+    name = car.get("driver_name") or ""
+    fixed_name, fixed, error = setupcheck.fixed_for(server_id, body.car_id)   # (disk, outside any lock)
+    verdict = setupcheck.compare(fixed, body.spinners, body.editable, error)
+    occupant = lambda: (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid")
+    if not setupcheck.publish(server_id, body.car_id, body.guid, name, fixed_name, verdict, body.editable, body.state, body.hash, body.spinners, occupant):
+        raise HTTPException(409, "that car is not that driver")   # (the slot changed hands while the files were read)
+    return {"status": verdict["status"]}
+
+
+@control_router.get("/setup-reports")
+def setup_reports(server_id: int, sess: SessionDep) -> dict:
+    """/admin/setup: every connected car with its last setup report and its verdict against the fixed setup (`no_report` when a car with a fixed setup sent nothing fresh)."""
+    _get(sess, server_id)
+    inst = _live(server_id)
+    if not inst:
+        raise HTTPException(409, "server not running or ACSP plugin not connected")
+    cars = {i: dict(c) for i, c in list(inst.acsp.cars.items())}   # (a copy: the event loop changes it)
+    return {"cars": setupcheck.listing(server_id, cars), "live_s": setupcheck.LIVE_S}
 
 
 def _control(server_id: int, sess: SessionDep):
