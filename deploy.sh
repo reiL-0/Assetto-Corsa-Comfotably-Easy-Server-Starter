@@ -23,7 +23,13 @@ if ! git diff --quiet HEAD || [ -n "$(git ls-files --others --exclude-standard)"
   IDX=$(mktemp -u); GIT_INDEX_FILE=$IDX git add -A; TREE=$(GIT_INDEX_FILE=$IDX git write-tree); rm -f "$IDX"; REV="$REV-dirty"
 fi
 echo "0/5 tests locales (los mismos que corre la CI: .github/workflows/ci.yml)"
-.venv/bin/python -m pytest -q -p no:warnings
+FCLOG=$(mktemp)   # the simulator's long races (tests/test_fake_client.py, most of the time) run one per process on ports of their own, beside the rest of the suite in its usual order
+.venv/bin/python -m pytest -q -p no:warnings -n 12 tests/test_fake_client.py > "$FCLOG" 2>&1 & FCPID=$!
+REST=0; .venv/bin/python -m pytest -q -p no:warnings --ignore=tests/test_fake_client.py || REST=$?
+FC=0; wait "$FCPID" || FC=$?   # (never killed: its simulators close themselves, Rig.close; a kill would leave them holding their ports)
+[ "$FC" = 0 ] || { cat "$FCLOG"; echo "Fallaron las pruebas del simulador (tests/test_fake_client.py)." >&2; }
+rm -f "$FCLOG"
+[ "$REST" = 0 ] && [ "$FC" = 0 ] || exit 1
 echo "Desplegando $REV a $HOST ($ENV)"
 TREEH=$(git rev-parse "$TREE^{tree}")   # content hash (see the web repo's ops/deploy.sh): what staging ran is what production may take
 if [ "$ENV" = prod ] && [ "${DEPLOY_SKIP_STAGING:-}" != 1 ]; then

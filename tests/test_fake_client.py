@@ -3,7 +3,7 @@ and decide when the sessions change and the grid of the race is built (qualifyin
 
 What the real client does with it was read in the decompiled acs.exe (ACClient::onNewSession / getCurrentSessionIndex / convertRemoteSession):
 the fake driver mirrors those rules, so these tests assert what a player would see. They do NOT cover the CSP hub (Lua, needs the game).
-Uses the ports of the simulator cfg (19600 game, 19601/19602 plugin): do not run two of these at once."""
+Uses the ports of the simulator cfg (19600 game, 19601/19602 plugin), shifted per parallel worker (GAME...): do not run two plain runs at once."""
 import importlib.util
 import os
 import re
@@ -21,6 +21,9 @@ from app import gridtimes, sessionpatch
 from app.live import acsp
 
 SIM = Path(os.environ.get("ACM_TEST_ACSERVER_SIM", Path.home() / "Documents/acserver-re/sim"))
+# Each parallel worker (pytest -n, PYTEST_XDIST_WORKER=gwN) runs its copy of the simulator on ports of its own; a plain run keeps the cfg's (19600 game, 19601/19602 plugin, 18081 http).
+_OFF = 10 * (int(os.environ["PYTEST_XDIST_WORKER"][2:]) + 1) if os.environ.get("PYTEST_XDIST_WORKER", "").startswith("gw") else 0
+GAME, PLUGIN_SRV, PLUGIN_ME, HTTP = 19600 + _OFF, 19601 + _OFF, 19602 + _OFF, 18081 + _OFF
 
 _spec = importlib.util.spec_from_file_location("fake_client", Path(__file__).resolve().parent.parent / "ops" / "fake_client.py")
 fc = importlib.util.module_from_spec(_spec)
@@ -38,8 +41,8 @@ class Rig:
         if not (SIM / "acServer").exists():
             pytest.skip("needs the local acServer simulator (ACM_TEST_ACSERVER_SIM)")
         with socket.socket() as probe:                 # never talk to a server that is not ours (the ports are the simulator's fixed ones)
-            if probe.connect_ex(("127.0.0.1", 19600)) == 0:
-                pytest.fail("port 19600 is already taken by another server: stop it first")
+            if probe.connect_ex(("127.0.0.1", GAME)) == 0:
+                pytest.fail(f"port {GAME} is already taken by another server: stop it first")
         self.drivers: list = []
         self.srv = None
         self.plugin = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -47,7 +50,7 @@ class Rig:
         self._stop = threading.Event()
         try:
             if plugin:   # the manager's own ACSPClient takes that port when it is in the test
-                self.plugin.bind(("127.0.0.1", 19602))
+                self.plugin.bind(("127.0.0.1", PLUGIN_ME))
             self.dir = tmp / "sim"
             shutil.copytree(SIM, self.dir, ignore=shutil.ignore_patterns("logs", "results", "*.log"))
             (self.dir / "logs").mkdir(exist_ok=True)
@@ -57,12 +60,14 @@ class Rig:
             entry.write_text(re.sub(r"GUID=.*\n", lambda m: f"GUID={next(it)}\n", entry.read_text()))
             cfg = self.dir / "cfg" / "server_cfg.ini"      # short sessions and waits: a timed session ends by itself in a minute
             cfg.write_text(re.sub(r"(?m)^(TIME=)\d+", r"\g<1>1", re.sub(r"(?m)^WAIT_TIME=\d+", "WAIT_TIME=5", re.sub(r"(?m)^RESULT_SCREEN_TIME=\d+", "RESULT_SCREEN_TIME=3", cfg.read_text()))))
+            cfg.write_text(re.sub(r"(?m)^(UDP_PORT|TCP_PORT)=\d+", rf"\g<1>={GAME}", re.sub(r"(?m)^HTTP_PORT=\d+", f"HTTP_PORT={HTTP}", re.sub(r"(?m)^UDP_PLUGIN_LOCAL_PORT=\d+", f"UDP_PLUGIN_LOCAL_PORT={PLUGIN_SRV}",
+                           re.sub(r"(?m)^UDP_PLUGIN_ADDRESS=.*", f"UDP_PLUGIN_ADDRESS=127.0.0.1:{PLUGIN_ME}", cfg.read_text())))))   # (this worker's ports)
             self.srv = subprocess.Popen(["./acServer"], cwd=self.dir, stdout=self.log, stderr=subprocess.STDOUT)   # our child: /proc/pid/mem and ptrace work
             end = time.time() + 15
             while True:
                 assert self.srv.poll() is None, "the simulator's acServer died at start (see srv.log)"
                 try:
-                    socket.create_connection(("127.0.0.1", 19600), 0.5).close()
+                    socket.create_connection(("127.0.0.1", GAME), 0.5).close()
                     break
                 except OSError:
                     assert time.time() < end, "the simulator's acServer never opened its port"
@@ -73,11 +78,11 @@ class Rig:
             raise
 
     def send(self, data: bytes):
-        self.plugin.sendto(data, ("127.0.0.1", 19601))
+        self.plugin.sendto(data, ("127.0.0.1", PLUGIN_SRV))
 
     def join(self, n: int = 3):
         for i in range(n):
-            d = fc.FakeDriver("127.0.0.1", 19600, guid=GUIDS[i], name=NAMES[i]).connect()
+            d = fc.FakeDriver("127.0.0.1", GAME, guid=GUIDS[i], name=NAMES[i]).connect()
             self.drivers.append(d)
             threading.Thread(target=self._drive, args=(d,), daemon=True).start()
         return self.drivers
@@ -240,7 +245,7 @@ def test_the_manager_writes_the_saved_grid_by_itself_in_the_last_seconds_of_the_
     monkeypatch.setattr(supervisor, "get", lambda sid: SimpleNamespace(pid=rig.srv.pid, started_at=None))   # the process the supervisor would own
 
     async def run():
-        client = await acsp_mod.connect(SID, remote_port=19601, local_port=19602, car_slots=3)
+        client = await acsp_mod.connect(SID, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
         try:
             ds = await asyncio.to_thread(rig.join)
             await asyncio.sleep(1)
@@ -284,7 +289,7 @@ def test_a_restart_pressed_after_the_chequered_flag_does_not_lose_the_race(tmp_p
     rig = Rig(tmp_path, plugin=False)
 
     async def run():
-        client = await acsp_mod.connect(SID, remote_port=19601, local_port=19602, car_slots=3)
+        client = await acsp_mod.connect(SID, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
         try:
             ds = await asyncio.to_thread(rig.join, 2)
             await asyncio.sleep(1)
@@ -425,16 +430,16 @@ def test_f1_qualifying_the_manager_holds_the_cut_cars_and_the_race_grid_is_the_k
         def patch():
             threading.Timer(1.0, lambda: rig.send(acsp.encode_restart_session())).start()
             assert sessionpatch.grow(rig.srv.pid, sessionpatch.layout_for(F1_LIVE, [1, 2, 3]), 20).startswith("grown to 6 sessions")
-        plug = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)       # a plain socket for the patch commands: the manager's client owns 19602 afterwards
+        plug = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)       # a plain socket for the patch commands: the manager's client owns PLUGIN_ME afterwards
         rig.plugin = plug
-        plug.bind(("127.0.0.1", 19602))
+        plug.bind(("127.0.0.1", PLUGIN_ME))
         await loop.run_in_executor(None, patch)
         for i, st in enumerate(F1_LIVE):
             rig.send(acsp.encode_set_session_info(i, st["name"], sessionpatch.TYPES[st["kind"]], st["laps"], st["time_min"], st["wait_s"]))
             await asyncio.sleep(0.1)
         await asyncio.sleep(2)
         plug.close()
-        client = await acsp_mod.connect(sid, remote_port=19601, local_port=19602, car_slots=3)
+        client = await acsp_mod.connect(sid, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
         out = {}
         try:
             ds = await asyncio.to_thread(rig.join)
@@ -559,7 +564,7 @@ def test_indy_qualifying_cars_leave_one_by_one_are_held_after_their_run_and_the_
         loop = asyncio.get_running_loop()
         plug = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         rig.plugin = plug
-        plug.bind(("127.0.0.1", 19602))
+        plug.bind(("127.0.0.1", PLUGIN_ME))
 
         def patch():
             threading.Timer(1.0, lambda: rig.send(acsp.encode_restart_session())).start()
@@ -570,7 +575,7 @@ def test_indy_qualifying_cars_leave_one_by_one_are_held_after_their_run_and_the_
             await asyncio.sleep(0.1)
         await asyncio.sleep(2)
         plug.close()
-        client = await acsp_mod.connect(sid, remote_port=19601, local_port=19602, car_slots=3)
+        client = await acsp_mod.connect(sid, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
         out = {}
         try:
             ds = await asyncio.to_thread(rig.join)

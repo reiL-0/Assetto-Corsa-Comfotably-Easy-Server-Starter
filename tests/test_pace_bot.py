@@ -124,7 +124,7 @@ def test_the_bot_joins_the_real_acserver_and_drives_its_line(tmp_path):
         ai = rig.dir / "content/tracks/magione/ai"
         ai.mkdir(parents=True)
         make(ai)
-        d = tf.fc.FakeDriver("127.0.0.1", 19600, guid=tf.GUIDS[0], name="Pace Car").connect()
+        d = tf.fc.FakeDriver("127.0.0.1", tf.GAME, guid=tf.GUIDS[0], name="Pace Car").connect()
         found = pb.find_ai(str(rig.dir / "content"), d.track, d.track_config)
         bot = pb.PaceBot(pb.Spline.load(found / "fast_lane.ai", True), pb.Spline.load(found / "pit_lane.ai", False))
         link = pb.Link("http://127.0.0.1:9", 1, bot, d)   # (no website: the state is set by hand)
