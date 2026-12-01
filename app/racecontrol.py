@@ -36,12 +36,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import setupcheck, supervisor
+from app import anticheat_action, metrics, setupcheck, supervisor
 from app.services import server_service
 from app.auth import CurrentUser, require, require_any
 from app.config import settings
 from app.db import SessionDep, engine
-from app.models import GiveBackDue, LeagueMember, NeutralDue, Server
+from app.models import GiveBackDue, LeagueMember, NeutralDue, Server, Setting
 from app.results import unsaved_race_finish, FINISH_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
@@ -909,6 +909,7 @@ class SetupIn(BaseModel):
     state: str | None = Field(default=None, max_length=20)
     hash: str | None = Field(default=None, max_length=16)
     shadow: ShadowIn | None = None
+    v: str | int | None = None
 
     @field_validator("spinners")
     @classmethod
@@ -936,11 +937,40 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     occupant = lambda: (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid")
     if not setupcheck.publish(server_id, body.car_id, body.guid, name, fixed_name, verdict, body.editable, body.state, body.hash, body.spinners, occupant, shadow, observed):
         raise HTTPException(409, "that car is not that driver")   # (the slot changed hands while the files were read)
+    try:
+        anticheat_action.feed(server_id, body.guid, body.car_id, name, verdict, observed, anticheat_action.mode(sess, server_id), body.v, occupant)
+    except Exception:
+        log.exception("anti-cheat report failed for server %s", server_id)
     if verdict["status"] in ("diff", "editable"):   # the black box: the trace of the car when its report said so (once per kind and driver)
         inst.acsp.shadow.capture(body.car_id, body.guid, "setup_" + verdict["status"], "report")
     if any(o["level"] == "odd" for o in observed):
         inst.acsp.shadow.capture(body.car_id, body.guid, "declared", "report")
     return {"status": verdict["status"]}
+
+
+class AnticheatActionIn(BaseModel):
+    action: Literal["off", "warn", "kick"]
+
+
+@control_router.get("/anticheat-action", dependencies=[Depends(require("admin"))])
+def get_anticheat_action(server_id: int, sess: SessionDep) -> dict:
+    _get(sess, server_id)
+    return {"action": anticheat_action.mode(sess, server_id)}
+
+
+@control_router.put("/anticheat-action", dependencies=[Depends(require("admin"))])
+def set_anticheat_action(server_id: int, body: AnticheatActionIn, sess: SessionDep) -> dict:
+    _get(sess, server_id)
+    row = sess.get(Setting, "anticheat_action")
+    values = dict(row.value) if row and isinstance(row.value, dict) else {}
+    previous = values.get(str(server_id), "off")
+    values[str(server_id)] = body.action
+    sess.merge(Setting(key="anticheat_action", value=values))
+    sess.commit()
+    if previous != body.action:
+        anticheat_action.new_session(server_id)
+        metrics.enqueue(server_id, "anticheat_action", value=body.action)
+    return {"action": body.action}
 
 
 @control_router.get("/setup-reports")
@@ -956,6 +986,8 @@ def setup_reports(server_id: int, sess: SessionDep) -> dict:
         name, _values, error = setupcheck.fixed_for(server_id, i)
         groups[i] = {**c, "setup": f"?unknown-{i}" if error else name}
     rows = setupcheck.listing(server_id, cars, inst.acsp.gearing.verdicts(groups), inst.acsp.shadow.verdicts())
+    for r in rows:
+        r["action"] = anticheat_action.status(server_id, r["car_id"], r["guid"])
     for r in rows:   # the black box of alerts only seen when asked (the trace ends now, not when the gearing went odd: `source` says so)
         if r["contradiction"]:
             inst.acsp.shadow.capture(r["car_id"], r["guid"], "contradiction", "query")
@@ -1830,6 +1862,7 @@ async def monitor_forever() -> None:
     while True:
         try:
             now = time.time()
+            anticheat_action.tick(supervisor.live())
             finish_nascar(now)
             plain_white_tick(now)
             plain_finish_tick(now)

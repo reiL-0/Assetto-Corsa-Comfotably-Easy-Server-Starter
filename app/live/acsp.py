@@ -472,6 +472,8 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self.session_types[event["session_index"]] = event["session_type"]
             if t == "new_session":
                 self.shadow.new_session()
+                from app import anticheat_action
+                anticheat_action.new_session(self.server_id)
             from app import supervisor   # late: supervisor owns this client and the applied preset snapshot
             from app.live.racecontrol import _lock, state_of
             inst = supervisor.get(self.server_id)
@@ -588,10 +590,13 @@ class ACSPClient(asyncio.DatagramProtocol):
             from app import knockoutlive   # (a stage of the knockout qualifying: its file is written down)
             knockoutlive.on_end(self, event["filename"])
         elif t == "new_connection":
+            from app import anticheat_action
+            anticheat_action.reset_slot(self.server_id, event["car_id"])
             from app import knockoutlive   # (an entrant of Q1, or a late one: app/knockoutlive.py)
             knockoutlive.on_connection(self, str(event.get("driver_guid") or ""), str(event.get("driver_name") or ""))
             self.field.drop(event["car_id"]); self.length.estimator.forget(event["car_id"]); self.tracer.drop(event["car_id"])   # (the slot may be a new driver: they start from their own position)
             self.cars[event["car_id"]] = event
+            asyncio.create_task(anticheat_action.notice_on_connection(self, event["car_id"], event.get("driver_guid")))
             self._anchor_pending[event["car_id"]] = time.time()
             from app import bans   # (late, like timeline above)
             from app.live.racecontrol import state_of
@@ -604,6 +609,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             elif (self.session or {}).get("session_type") == 2:
                 self._kick_qualy_banned([event])
         elif t == "connection_closed":
+            from app import anticheat_action
+            anticheat_action.reset_slot(self.server_id, event["car_id"])
             self.cars.pop(event["car_id"], None)
             self.gearing.drop(event["car_id"]); self.shadow.drop(event["car_id"])
             self._anchor_pending.pop(event["car_id"], None)
