@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     # token with OPRHELLO): every server by default (checkbox per server in Control AC: `Server.csp_off`); ACM_CSP_TRAINER_SERVERS=`*,!3` / empty is only the ops brake and should stay unset.
     # `csp_trainer_version` goes in the URL like the hub's: raise it whenever the script changes.
     csp_trainer_url: str = "https://www.oppenpaddockracing.site/static/csp/opr_trainer.lua"
-    csp_trainer_version: str = "12"   # 12: 5 frames a second instead of 10 (the ingest of the site is one process)
+    csp_trainer_version: str = "13"   # 13: the signed setup report (POST /api/telemetry/setup, also with #off); 12: 5 frames a second instead of 10 (the ingest of the site is one process)
     csp_trainer_servers: str = "*"
     # Automatic telemetry token (app/live/acsp.py `_claim_issue`): the servers in ACM_CSP_CLAIM_SERVERS (every server by default, the ones made later too) answer a driver's "OPRHELLO" chat with a private
     # one-use code. Empty = nobody. It rests on the ACSP chat message reaching only the car it is addressed to (checked with the probe on server 2). The website's issue endpoint and the secret it shares with the manager
