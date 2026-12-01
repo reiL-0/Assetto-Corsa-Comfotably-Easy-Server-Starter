@@ -597,7 +597,11 @@ class ACSPClient(asyncio.DatagramProtocol):
             knockoutlive.on_connection(self, str(event.get("driver_guid") or ""), str(event.get("driver_name") or ""))
             self.field.drop(event["car_id"]); self.length.estimator.forget(event["car_id"]); self.tracer.drop(event["car_id"])   # (the slot may be a new driver: they start from their own position)
             self.cars[event["car_id"]] = event
-            asyncio.create_task(anticheat_action.notice_on_connection(self, event["car_id"], event.get("driver_guid")))
+            try:
+                self._claim_tasks.add(t_ := asyncio.get_running_loop().create_task(anticheat_action.notice_on_connection(self, event["car_id"], event.get("driver_guid"))))   # (kept so the task is not collected)
+                t_.add_done_callback(self._claim_tasks.discard)
+            except RuntimeError:
+                pass   # (no loop: a synchronous caller, nothing to send to)
             self._anchor_pending[event["car_id"]] = time.time()
             from app import bans   # (late, like timeline above)
             from app.live.racecontrol import state_of
