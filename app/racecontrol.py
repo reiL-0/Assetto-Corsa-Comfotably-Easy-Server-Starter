@@ -937,7 +937,8 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     try:
         pos = car.get("pos")
         in_pits = inst.acsp.in_box(pos, 20) if pos and inst.acsp.pit_anchors else None
-        observed.extend(inst.acsp.shadow.observe_fuel(body.car_id, body.guid, shadow.get("fuel"), in_pits, shadow.get("dmg")))
+        if (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid") == body.guid:   # (the files were read since the first look: the slot may have changed hands)
+            observed.extend(inst.acsp.shadow.observe_fuel(body.car_id, body.guid, shadow.get("fuel"), in_pits, shadow.get("dmg")))
     except Exception:
         log.exception("anti-cheat fuel observation")
     occupant = lambda: (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid")

@@ -102,3 +102,19 @@ def test_breaker_drops_server_to_warn(monkeypatch):
     assert 1 in action._tripped
     assert action.effective(1, "kick", now[0]) == "warn"
     action._kicks.clear(); action._tripped.clear()
+
+
+def test_no_kick_on_old_reports_and_race_alert_does_not_block_a_later_kick(monkeypatch):
+    now, sent, inst = _kick_world(monkeypatch, 3)
+    _drive(now, inst)   # a race: two warnings and the stewards' alert
+    inst.acsp.session = {"session_type": 1}
+    _drive(now, inst, rounds=2)
+    assert action._states[(1, "g", 1)]["tc"].get("kicked")   # the session became a practice: now it may act
+    action._states.clear()
+    now, sent, inst = _kick_world(monkeypatch, 1)
+    odd = [{"key": "tc", "level": "odd"}]
+    for _ in range(5):
+        action.feed(1, "g", 1, "d", {}, odd, "kick", None, lambda: "g"); action.tick([inst]); now[0] += 25
+    now[0] += 55   # reports stop after the second warning; the old entry is still inside its 60 s
+    action.tick([inst])
+    assert not action._states.get((1, "g", 1), {}).get("tc", {}).get("kicked") and len(sent) == 2

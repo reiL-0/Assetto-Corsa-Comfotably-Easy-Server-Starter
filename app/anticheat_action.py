@@ -27,6 +27,7 @@ _started = time.monotonic()
 _lock = threading.RLock()
 _states = {}
 _grace = {}
+REPORT_EVERY_S = 30   # the trainer reports at least this often
 KICK_AFTER_WARNS_S = 30   # s of persistence after the second warning before the kick
 BREAKER_N, BREAKER_WINDOW_S, BREAKER_HOLD_S = 2, 300, 3600
 _kicks: dict = {}      # (server id, rule) -> monotonic times of kicks
@@ -136,7 +137,7 @@ def tick(instances):
                     metrics.enqueue(sid, "anticheat_warn", guid=guid, name=entry["name"], value=rule)
                     entry["warnings"] += 1
                     entry["warn_at"] = now
-                elif entry["warnings"] >= 2 and now - entry["warn_at"] >= KICK_AFTER_WARNS_S:
+                elif entry["warnings"] >= 2 and now - entry["warn_at"] >= KICK_AFTER_WARNS_S and now - entry["last"] <= 2 * REPORT_EVERY_S:   # (the evidence is still arriving: a driver who went silent is not kicked on old reports)
                     _maybe_kick(inst, sid, guid, car_id, rule, entry, now)
 
 
@@ -148,8 +149,9 @@ def _maybe_kick(inst, sid, guid, car_id, rule, entry, now):
     if effective(sid, entry.get("action"), now) != "kick":
         return
     if (inst.acsp.session or {}).get("session_type") not in PRACTICE_QUALY:   # (a race: the warnings stand, the stewards decide)
-        metrics.enqueue(sid, "anticheat_race_alert", guid=guid, name=entry["name"], value=rule)
-        entry["kicked"] = True   # (one alert, not one per tick)
+        if not entry.get("alerted"):
+            metrics.enqueue(sid, "anticheat_race_alert", guid=guid, name=entry["name"], value=rule)
+            entry["alerted"] = True   # (one alert, not one per tick; it may still be kicked if the session turns into a practice)
         return
     try:
         with Session(engine) as sess:
