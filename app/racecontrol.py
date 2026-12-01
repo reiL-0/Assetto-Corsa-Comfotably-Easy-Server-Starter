@@ -540,10 +540,12 @@ def grid_boxes(inst, rc, speeds: dict[int, float]) -> None:
     from app.live import racecontrol as live_rc
     rc.grid_restart = live_rc.FORMATION_MODE.get(inst.server_id) == "f1" and bool(inst.acsp.grid_boxes)
     if not (rc.grid_restart and rc.f1_phase() == "regroup"):
-        if rc.grid_held:
-            rc.grid_held = set()
+        if rc.grid_held or rc.grid_near:
+            rc.grid_held, rc.grid_near = set(), {}
         return
-    rc.grid_held = {c for c, v in speeds.items() if v < live_rc.F1_STILL_KMH and (d := _box_distance(inst, c)) is not None and d <= live_rc.BOX_TOL_M}
+    dist = {c: d for c in speeds if (d := _box_distance(inst, c)) is not None}
+    rc.grid_near = {c: d <= live_rc.F1_GRID_NEAR_M for c, d in dist.items()}   # (a car whose position or box is unknown: the lap fraction)
+    rc.grid_held = {c for c, d in dist.items() if speeds[c] < live_rc.F1_STILL_KMH and d <= live_rc.BOX_TOL_M}
 
 
 def grid_restart(inst, rc, cars: list[int], pit_start: list[int] = ()) -> None:

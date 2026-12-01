@@ -99,7 +99,8 @@ FORMATION_MODE: dict[int, str] = {}   # server id -> "f1" (formation lap, back t
 PACE_ADAPT: set[int] = set()          # servers whose pace car adapts its speed to the gap of the field behind it (the director's choice, in memory)
 F1_LEAD_DONE = 0.75               # laps the leader has driven when the pace car is told to come in (the pit entry is before the line)
 F1_LAP_MIN = 0.8                  # a car counts as back on the grid only after it drove this much of the formation lap
-F1_GRID_FROM = 0.96               # of the lap: just behind the line (on the grid the progress is negative: -0.02 = 0.98) a car standing from here on is back on the grid
+F1_GRID_FROM = 0.96               # without grid boxes: a car standing within this much of the line (1 - 0.96 = 4 % of the lap) on either side is back on the grid (many tracks have the grid PAST the line: 0.02)
+F1_GRID_NEAR_M = 50.0             # with grid boxes: a car standing this close to its own box is back on the grid (the lap fraction says nothing of where the grid is; out of the box but this close = formed, and BOX_TOL_M judges it)
 F1_STILL_KMH, F1_STILL_S = 3.0, 2.0   # standing = under this speed for this long
 F1_GO_DELAY_S = 4.0               # from every car formed to the green
 F1_REGROUP_MAX_S = 90.0           # s of regroup: past this the start goes on by itself (no director): the cars not in place start from the pits (with grid boxes) or the green comes anyway
@@ -289,6 +290,7 @@ class RaceControl:
         self._f1: dict | None = None       # the F1 rolling start: {phase: lap | regroup | count | restart, t, still: {car: since}, warned, go_at}; None in a NASCAR one
         self.grid_restart = False          # F1 start with grid boxes (the adapter sets it every look: the boxes of the field are known): the real start is a RESTART_SESSION (acServer's own lights)
         self.grid_held: set[int] = set()   # cars standing in their own grid box during the regroup: the hub keeps their brakes on (pit_hold)
+        self.grid_near: dict[int, bool] = {}   # car -> within F1_GRID_NEAR_M of its own grid box, during the regroup (set by the adapter): when known, "back on the grid" is this, not the lap fraction
         self.pace_live: int | None = None  # the adaptive pace the pace car is told now (None = the configured one)
         self._hold_id, self._hold_armed, self._hold_go, self._hold_step = 0, None, None, 0.0   # the orderly start: its number, when it was armed, when the first car moved (monotonic), the step in s
         self.formation = False             # a rolling start is being run: the race begins under yellow behind the pace car (no Caution procedures, the NASCAR engine does not hear of it)
@@ -631,7 +633,8 @@ class RaceControl:
                 present = [c for c in field if c not in in_pit]
                 for c in present:
                     v, p = speeds.get(c), field[c].progress
-                    if v is not None and v < F1_STILL_KMH and p >= F1_LAP_MIN and F1_GRID_FROM <= p % 1.0 < 1.0:
+                    on_grid = self.grid_near.get(c) if self.grid_restart and c in self.grid_near else (p % 1.0 >= F1_GRID_FROM or p % 1.0 < 1.0 - F1_GRID_FROM)   # (the grid can be behind the line or past it)
+                    if v is not None and v < F1_STILL_KMH and p >= F1_LAP_MIN and on_grid:
                         f["still"].setdefault(c, now_m)
                     else:
                         f["still"].pop(c, None)
@@ -675,7 +678,7 @@ class RaceControl:
             if not (self.formation and f and f["phase"] == "restart"):
                 return False
             self._end_formation()
-            self.grid_held = set()
+            self.grid_held, self.grid_near = set(), {}
             return True
 
     @fieldrec.capture(_lock)

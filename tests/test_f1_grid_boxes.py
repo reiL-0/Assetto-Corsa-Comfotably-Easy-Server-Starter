@@ -158,3 +158,30 @@ def test_a_car_that_goes_to_the_pits_and_comes_back_stands_again_before_it_count
         assert rc.formation_tick({3: S(0.98), 4: S(0.97)}, {3: 0.0, 4: 0.0})[0][0] == "restart"
     finally:
         live_rc.FORMATION_MODE.pop(sid, None)
+
+
+def test_the_grid_past_the_line_forms_too(live, monkeypatch):
+    """Many tracks have the grid PAST the line (the cars stand at 0.02 of the lap, 1.02 after the formation lap): with boxes the box decides, without them a window either side of the line."""
+    sid, client, sent, rc, t, inst = _formed(live, monkeypatch)
+    S = lambda p: SimpleNamespace(progress=p)
+    try:
+        adapter.rolling_start(rc, client.cars)
+        assert rc.formation_tick({3: S(0.8), 4: S(0.78)}, {3: 80.0, 4: 80.0}) == [("regroup",)]
+        client.cars[3].update(pos=[0.0, 0.0, 0.5])
+        client.cars[4].update(pos=[0.0, 0.0, -80.0])   # stands 72 m short of its box: not on the grid yet
+        adapter.grid_boxes(inst, rc, {3: 0.0, 4: 0.0})
+        assert rc.grid_near == {3: True, 4: False}
+        rc.formation_tick({3: S(1.02), 4: S(1.01)}, {3: 0.0, 4: 0.0})
+        t[0] += 2.5
+        assert rc.formation_tick({3: S(1.02), 4: S(1.01)}, {3: 0.0, 4: 0.0}) == [], "car 4 is not near its box"
+        client.cars[4].update(pos=[0.0, 0.0, -8.2])
+        adapter.grid_boxes(inst, rc, {3: 0.0, 4: 0.0})
+        rc.formation_tick({3: S(1.02), 4: S(1.03)}, {3: 0.0, 4: 0.0})
+        t[0] += 2.5
+        assert rc.formation_tick({3: S(1.02), 4: S(1.03)}, {3: 0.0, 4: 0.0}) == [("restart", [3, 4], [])], "1.02 of the lap, in their boxes: formed"
+        rc.grid_restart, rc._f1["phase"], rc._f1["still"] = False, "regroup", {}   # no boxes known: the lap fraction, either side of the line
+        rc.formation_tick({3: S(1.02), 4: S(0.98)}, {3: 0.0, 4: 0.0})
+        t[0] += 2.5
+        assert rc.formation_tick({3: S(1.02), 4: S(0.98)}, {3: 0.0, 4: 0.0}) == [] and rc._f1["phase"] == "count"
+    finally:
+        live_rc.FORMATION_MODE.pop(sid, None)
