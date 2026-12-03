@@ -531,3 +531,14 @@ def test_practice_and_qualifying_cuts_never_run_the_ladder(session_type):
     assert rc.cuts_client.get(3) == 6, "the cuts still count (lap invalid)"
     assert not rc.penalties and not rc.dt_open and not rc.cuts_emitted and not rc.conduct
     assert not live_rc.pending_cut_dues()
+
+
+def test_the_monitor_knows_without_a_thread_that_there_is_nothing_to_save(monkeypatch):
+    from app import racecontrol as adapter
+    from app.live import racecontrol as live
+    for kind in ("cut", "flag", "drs"):
+        monkeypatch.setattr(live, f"pending_{kind}_dues", lambda: [])
+        monkeypatch.setattr(live, f"pending_{kind}_served", lambda: [])
+        assert not adapter.dues_pending(kind)
+        monkeypatch.setattr(live, f"pending_{kind}_served", lambda: [("k",)])
+        assert adapter.dues_pending(kind), "a served mark alone is written too"

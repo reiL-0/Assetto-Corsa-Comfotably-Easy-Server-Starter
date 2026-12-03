@@ -318,3 +318,41 @@ def test_only_a_rolling_start_just_begun_takes_the_pace_car_from_its_box_to_the_
     bot.step(1.0, "lead", 80.0)
     bot.step(1.0, "in", 0.0)   # it moved along the pit lane and stopped there: not its box
     assert bot.in_pit and not ok(), "stopped elsewhere in the pit lane: no jump"
+
+
+def test_the_pit_report_is_said_when_it_changes_and_a_yes_is_repeated(tmp_path, monkeypatch):
+    """Two requests a second per bot were mostly repeats: a "no" is said once, a "yes" often enough for the manager not to forget it (4 s), a failed one again at once."""
+    now, sent, fail = [100.0], [], [False]
+    monkeypatch.setattr(pb, "time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+    bot, d = make(tmp_path), type("D", (), {"session_id": 3, "name": "P"})()
+    link = pb.Link("http://x", 1, bot, d)
+
+    def get(path):
+        if "/api/csp/pit" not in path:
+            return b'{"pacecar": null}'
+        if fail[0]:
+            raise OSError("down")
+        sent.append((now[0], int(path[-1])))
+        return b""
+
+    link._get = get
+
+    def polls(n):
+        for _ in range(n):
+            link.poll_once()
+            now[0] += 1.0
+
+    assert bot.in_pit
+    polls(8)
+    assert [p for _, p in sent] == [1, 1, 1, 1] and all(b - a <= pb.PIT_REFRESH for (a, _), (b, _) in zip(sent, sent[1:])), sent
+    sent.clear()
+    bot.s, bot.parked = 0.0, False
+    type(bot).in_pit, original = property(lambda self: False), type(bot).in_pit
+    try:
+        fail[0] = True
+        polls(2)
+        fail[0] = False
+        polls(10)
+        assert [p for _, p in sent] == [0, 0, 0], "out of the pits: said three times (one may be dropped), after the failures"
+    finally:
+        type(bot).in_pit = original

@@ -202,6 +202,12 @@ def blue_stale_servers() -> list[int]:
     return [i.server_id for i in supervisor.live() if _sanctioned(i) and flag_rules_stale(i.server_id)]
 
 
+def dues_pending(kind: str) -> bool:
+    """Whether save_<kind>_dues ('cut' | 'flag' | 'drs') has anything to write."""
+    from app.live import racecontrol as live
+    return bool(getattr(live, f"pending_{kind}_dues")() or getattr(live, f"pending_{kind}_served")())
+
+
 def save_flag_dues() -> None:
     from app.live.racecontrol import acknowledge_flag, pending_flag_dues, pending_flag_served
     from app.stewards.auto import stage_flag_dues
@@ -1891,7 +1897,8 @@ async def monitor_forever() -> None:
                 await asyncio.to_thread(flag_rules_of, sid)
             for sid in drs_stale_servers():
                 await asyncio.to_thread(drs_rule_of, sid)
-            await asyncio.to_thread(vsc_refs_sync)
+            if supervisor.live():
+                await asyncio.to_thread(vsc_refs_sync)
             for sid in give_back_stale_servers():
                 await asyncio.to_thread(give_back_rule_of, sid)   # (the league's rule, from the database, off the event loop)
             from app.league import cut_rule_stale
@@ -1909,15 +1916,18 @@ async def monitor_forever() -> None:
                         if guid:
                             rc.add_cuts(car, 0, False, rule, str(guid))
             try:
-                await asyncio.to_thread(save_cut_dues)
+                if dues_pending("cut"):   # (an in-memory look: no thread is borrowed four times a second to find nothing)
+                    await asyncio.to_thread(save_cut_dues)
             except Exception:
                 log.exception("cuts: pending rounds could not be saved; retained for retry")
             try:
-                await asyncio.to_thread(save_flag_dues)
+                if dues_pending("flag"):   # (an in-memory look: no thread is borrowed four times a second to find nothing)
+                    await asyncio.to_thread(save_flag_dues)
             except Exception:
                 log.exception("flags: pending sanctions could not be saved; retained for retry")
             try:
-                await asyncio.to_thread(save_drs_dues)
+                if dues_pending("drs"):   # (an in-memory look: no thread is borrowed four times a second to find nothing)
+                    await asyncio.to_thread(save_drs_dues)
             except Exception:
                 log.exception("drs: pending offences could not be saved; retained for retry")
             try:

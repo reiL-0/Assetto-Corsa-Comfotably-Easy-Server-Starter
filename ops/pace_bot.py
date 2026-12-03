@@ -5,7 +5,7 @@
     (it is the pace car only when `car` is its own slot; any other answer = it waits in the pits).
   * wait: parked in the pit lane. lead: leaves the pits, laps the fast line at `kmh` (speeds up 5 km/h per second, slows down 8, like the hub). in: keeps the pace
     to the pit entry, then 80 km/h along the pit lane and parks at its box (the middle of the pit lane). tp: panic, it jumps to its box and parks.
-  * It says it is in the pit lane the way the hub does:  GET {base}/api/csp/pit?server=ID&slot=S&name=N&pit=0|1  (once a second): that is what lets the manager give the green.
+  * It says it is in the pit lane the way the hub does:  GET {base}/api/csp/pit?server=ID&slot=S&name=N&pit=0|1  (when it changes, and a yes again every PIT_REFRESH s): that is what lets the manager give the green.
   * The track's two lines (fast_lane.ai + pit_lane.ai) come from the manager's copy kept when the track was uploaded (`--lines`, <data_dir>/pace_lines/<track>/<layout or ->/: the server's content does not keep `ai/`),
     else from `--content`'s tracks/<track>[/<config>]/ai. Read at every connection, so a track change = a restart = a new handshake. A track uploaded before this existed has to be uploaded again (or its two files copied there).
   * It joins only while the session says `pace_source: "bot"` (state of the manager; "off" and "real" keep it out, and it leaves the server when the setting changes). It reconnects by itself (backoff) when the server restarts or drops it. Needs the server to know its GUID (the pace car's SteamID of the manager) in the entry list.
@@ -180,12 +180,17 @@ class PaceBot:
         return x, y, z, yaw, (v * math.sin(yaw), 0.0, v * math.cos(yaw)), (self.s / line.total if line.closed else 0.0)
 
 
+PIT_REFRESH = 2.0   # s between repeats of "I am in the pit lane": the manager forgets a yes after 4 s (racecontrol.PIT_EXEMPT_FOR)
+
+
 class Link:
     """The website side (what the hub does), polled once a second in a thread so the 18 Hz loop never waits for it."""
 
     def __init__(self, base: str, server: int, bot: PaceBot, driver):
         self.base, self.server, self.bot, self.d = base.rstrip("/"), server, bot, driver
-        self.want, self.cmd, self.stop, self.fails, self._warned = True, ("wait", 0.0), threading.Event(), 0, {}   # want: the session still says the bot is this server's pace car; cmd = (mode, kmh): one tuple so the loop never reads half of a change
+        self.want, self.cmd, self.stop, self.fails, self._warned = True, ("wait", 0.0), threading.Event(), 0, {}
+        self._said, self._said_at, self._times = None, 0.0, 0   # the last pit report that got through, when, and how many times in a row
+        # want: the session still says the bot is this server's pace car; cmd = (mode, kmh): one tuple so the loop never reads half of a change
 
     @property
     def mode(self):
@@ -216,9 +221,14 @@ class Link:
             self._warn("state", str(e))
             if self.fails >= 10 and self.cmd[0] == "lead":
                 self.cmd = ("in", 0.0)
+        pit, since = int(self.bot.in_pit), time.monotonic() - self._said_at
+        if since < 1.1 or (pit == self._said and (since < PIT_REFRESH - 0.1 if pit else self._times >= 3)):   # (the website drops, with a 204, a second report within 1 s and any over its ceiling: a "no" is said three times, then no more)
+            return
         try:
-            q = urllib.parse.urlencode({"server": self.server, "slot": self.d.session_id, "name": self.d.name, "pit": int(self.bot.in_pit)})
+            q = urllib.parse.urlencode({"server": self.server, "slot": self.d.session_id, "name": self.d.name, "pit": pit})
             self._get(f"/api/csp/pit?{q}")
+            self._times = self._times + 1 if pit == self._said else 1
+            self._said, self._said_at = pit, time.monotonic()   # (only what got through: a failed one is tried again at the next poll)
             self._warned["pit"] = None
         except Exception as e:
             self._warn("pit", str(e))
