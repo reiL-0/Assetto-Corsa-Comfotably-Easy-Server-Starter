@@ -519,3 +519,18 @@ def test_a_confirmed_cuts_warning_is_still_reported_as_cuts():
 
     from app.championship import _source
     assert [_source(P(auto_key=k, reason=r)) for k, r in (("cuts:3", "x"), ("flag:1", "x"), (None, "Cortes de pista: 15"), (None, "Contacto"))] == ["cuts", "flag", "cuts", "steward"]
+
+
+def test_a_result_older_than_a_month_is_closed_by_itself():
+    from datetime import datetime, timedelta
+
+    from app.results import aged_out
+    name = lambda days: (datetime.now() - timedelta(days=days)).strftime("%Y_%-m_%-d_5_3_RACE.json")
+    assert [aged_out(name(d)) for d in (1, 29, 32)] == [False, False, True] and not aged_out("race.json") and not aged_out("2026_13_40_1_1_RACE.json")
+    sid = client.post("/api/v1/servers", json={"name": "Aged"}).json()["id"]
+    old = name(40)
+    _write_race_result(sid, old, [{"DriverName": "Ann", "DriverGuid": "76561190000000001", "TotalTime": 100}])
+    base = f"/api/v1/servers/{sid}/results/{old}/penalties"
+    assert client.post(base, json={"driver_guid": "76561190000000001", "kind": "time", "value": 5, "reason": "tarde"}).status_code == 409
+    assert client.get(f"{base}/notices").json()["closed"] is True
+    assert client.delete(f"{base}/close").status_code == 409

@@ -16,7 +16,7 @@ from app import content, requirements
 from app.db import SessionDep
 from app.leaguelock import serialized
 from app.models import DEFAULT_POINTS_SYSTEM, Championship, ChampionshipArchive, ChampionshipEvent, Event, LeagueMember, LeagueSuspension, Schedule, Server, ResultClose
-from app.results import apply_penalties, join_guids_for, non_racing_for, parse_result_file, penalties_for
+from app.results import aged_out, apply_penalties, join_guids_for, non_racing_for, parse_result_file, penalties_for
 from app.rulebook import PRESETS, Rulebook, effective
 from app.schemas.servers import _folder_name, _setup_name
 from app.stewards.auto import _event_rules, cut_drafts, ladder_drafts
@@ -343,7 +343,7 @@ def score(sess, c: Championship) -> tuple[list[dict], list[dict]]:
             row["races"] += 1
         races.append({"id": e.id, "scores": e.scores, "filename": e.filename, "server_id": e.server_id, "session_type": e.session_type or parsed["type"], "type": parsed["type"], "name": parsed["name"] or titles.get(e.event_id),
                       "track": parsed["track"], "track_config": parsed["track_config"], "classification": rows,
-                      "closed": sess.get(ResultClose, (e.server_id, e.filename)) is not None,
+                      "closed": aged_out(e.filename) or sess.get(ResultClose, (e.server_id, e.filename)) is not None,
                       "penalties": [{"driver_guid": x.driver_guid, "kind": x.kind, "value": x.value, "reason": x.reason, "created_by": x.created_by,
                                      "source": _source(x)} for x in pens]})
 

@@ -313,6 +313,19 @@ KINDS = ("time", "stopgo", "position", "dsq", "grid", "points")
 TIMED = ("time", "stopgo")   # stored in ms and added to the race time (acServer cannot force a stop-and-go, so the stop is charged as time)
 
 
+AUTO_CLOSE_DAYS = 30
+
+
+def aged_out(filename: str) -> bool:
+    """A result whose race was more than AUTO_CLOSE_DAYS ago is closed by itself: no more steward penalties, and it cannot be reopened. The date is the
+    one acServer writes in the file name (YYYY_M_D_H_M_TYPE.json; the file's mtime changes with a copy or a restore). No date in the name = never."""
+    m = re.match(r"(\d{4})_(\d{1,2})_(\d{1,2})_", filename)
+    try:
+        return bool(m) and (datetime.now() - datetime(*map(int, m.groups()))).days > AUTO_CLOSE_DAYS
+    except ValueError:   # numbers that are not a date
+        return False
+
+
 def penalties_for(sess: Session, server_id: int, filename: str) -> list[Penalty]:
     return list(sess.exec(select(Penalty).where(Penalty.server_id == server_id, Penalty.filename == filename, Penalty.dismissed == False).order_by(Penalty.id)))
 
