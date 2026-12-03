@@ -99,8 +99,9 @@ def driveable(name: str, keys: tuple[str, ...]) -> bool:
     return bool(m) and any(m.group(1).upper().startswith(k) for k in keys)
 
 
-def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), budget: list | None = None, out: array | None = None) -> array:
-    """x1, z1, x2, z2, x3, z3 of every triangle of the driveable meshes, in world metres, flat in an array('f') (appended to `out`). `budget` = [triangles still allowed]."""
+def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), budget: list | None = None, out: array | None = None, pits: dict | None = None) -> array:
+    """x1, z1, x2, z2, x3, z3 of every triangle of the driveable meshes, in world metres, flat in an array('f') (appended to `out`). `budget` = [triangles still allowed].
+    `pits`, when given, gets {N: [x, y, z]} of the pit boxes: the dummies AC_PIT_N, where the game puts the car of each slot."""
     budget = budget if budget is not None else [MAX_TRIS]
     out = out if out is not None else array("f")
     size = path.stat().st_size
@@ -142,6 +143,9 @@ def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), bu
                 if not all(math.isfinite(v) for v in m):
                     raise ValueError("bad matrix")
                 world = _mul(m, parent)
+                box = re.fullmatch(r"AC_PIT_(\d{1,3})", name) if pits is not None else None
+                if box:
+                    pits[int(box.group(1))] = [world[12] + offset[0], world[13] + offset[1], world[14] + offset[2]]
             elif kind == 2:   # mesh
                 r.read(3)
                 nv = r.count(MAX_VERTS, "vertex")

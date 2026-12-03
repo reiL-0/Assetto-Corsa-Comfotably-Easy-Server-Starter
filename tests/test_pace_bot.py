@@ -356,3 +356,55 @@ def test_the_pit_report_is_said_when_it_changes_and_a_yes_is_repeated(tmp_path, 
         assert [p for _, p in sent] == [0, 0, 0], "out of the pits: said three times (one may be dropped), after the failures"
     finally:
         type(bot).in_pit = original
+
+
+def test_it_parks_in_the_box_of_its_slot_beside_the_pit_lane(tmp_path):
+    """Production parked every bot on the middle of the pit line (the street). With the track's AC_PIT_N it stands exactly there, and leaves and comes back through it."""
+    bot = make(tmp_path)
+    s = bot.pit.total * 0.3
+    x, y, z, yaw = bot.pit.at(s)
+    box = (x - 6.0 * math.cos(yaw), z + 6.0 * math.sin(yaw))   # 6 m to the left of the line
+    bot.use_box(*box)
+    assert abs(bot.s - s) < 0.5 and abs(bot.box_offset - 6.0) < 0.1
+    assert math.dist((bot.pose()[0], bot.pose()[2]), box) < 0.2, "parked in the box, not on the street"
+    run(bot, 40, "lead", 100)
+    run(bot, 120, "in", 100)
+    assert bot.parked and bot.in_pit and bot.s == bot.box and math.dist((bot.pose()[0], bot.pose()[2]), box) < 0.2, bot.pose()
+    bot.parked, bot.s, bot.top = False, bot.box - 1.0, 80.0
+    bot.step(1.0, "in", 100)   # one long step over the box
+    assert bot.parked and bot.s == bot.box
+    for end in (bot.pit.pts[0], bot.pit.pts[-1]):
+        with pytest.raises(ValueError):
+            bot.use_box(end[0], end[2])
+    with pytest.raises(ValueError):
+        bot.use_box(x + 500, z + 500)
+
+
+def test_without_a_box_for_its_slot_it_stays_out(tmp_path):
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "-.json").write_text('{"3": [1.0, 2.0, 3.0]}')
+    assert pb.load_box(str(tmp_path), "t", "", 3) == (1.0, 3.0)
+    assert pb.load_box(str(tmp_path), "csp/3898/../t", "", 3) == (1.0, 3.0)
+    for track, slot in (("t", 4), ("other", 3), ("..", 3)):
+        with pytest.raises(pb.NoBox):
+            pb.load_box(str(tmp_path), track, "", slot)
+    (tmp_path / "t" / "-.json").write_text('{"3": [1' + "0" * 400 + ', 2, 3]}')
+    with pytest.raises(pb.NoBox):
+        pb.load_box(str(tmp_path), "t", "", 3)
+
+
+def test_the_pit_boxes_come_out_of_the_kn5_with_the_matrices_of_their_parents(tmp_path):
+    from app import kn5map
+
+    def name(s):
+        return struct.pack("<i", len(s)) + s.encode()
+
+    def dummy(n, pos, children=b"", count=0):
+        m = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, pos[0], pos[1], pos[2], 1.0]
+        return struct.pack("<i", 1) + name(n) + struct.pack("<i", count) + b"\x01" + struct.pack("<16f", *m) + children
+
+    f = tmp_path / "t.kn5"
+    f.write_bytes(b"sc6969" + struct.pack("<iiii", 6, 0, 0, 0) + dummy("root", (100, 0, 0), dummy("AC_PIT_2", (1, 2, 3)) + dummy("AC_START_0", (0, 0, 0)), 2))
+    pits = {}
+    kn5map.read_triangles(f, (), (0.0, 0.0, 10.0), pits=pits)
+    assert pits == {2: [101.0, 2.0, 13.0]}

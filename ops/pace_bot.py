@@ -35,6 +35,8 @@ from pathlib import Path
 PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may speed up / slow down, and the speed it comes into the pits at
 HZ = 18
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
+BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
+NO_BOX_WAIT = 600.0   # s before looking again when the track has no box for this slot (joining and leaving every few seconds would fill the chat)
 
 _spec = importlib.util.spec_from_file_location("fake_client", Path(__file__).resolve().parent / "fake_client.py")
 fc = importlib.util.module_from_spec(_spec)
@@ -115,6 +117,26 @@ class PaceBot:
         self.box = pit.total / 2
         self.reset()
 
+    def use_box(self, x: float, z: float):
+        """Its real box (AC_PIT_N of the track): where along the pit lane it is, and how far to the side (+ = left of the direction of travel, as `box_offset`). Raises ValueError for a point that is
+        not beside this pit lane (another layout's data)."""
+        line, best = self.pit, None
+        for i in range(len(line.pts) - 1):   # the nearest point of the line itself, not of its vertices
+            (ax, _, az), (bx, _, bz) = line.pts[i], line.pts[i + 1]
+            dx, dz = bx - ax, bz - az
+            f = max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz or 1.0)))
+            d = math.hypot(x - ax - f * dx, z - az - f * dz)
+            if best is None or d < best[0]:
+                best = (d, line.cum[i] + f * (line.cum[i + 1] - line.cum[i]))
+        d, s = best
+        if d > BOX_MAX_M:
+            raise ValueError(f"the pit box is {d:.0f} m from the pit lane line: not this layout's")
+        if not 0.5 < s < line.total - 0.5:
+            raise ValueError("the pit box is beyond an end of the pit lane line")
+        lx, _, lz, yaw = line.at(s)
+        self.box, self.box_offset = s, -(x - lx) * math.cos(yaw) + (z - lz) * math.sin(yaw)
+        self.reset()
+
     def reset(self):
         """A new session: back in the box, still (what the game does to every car)."""
         self.path, self.s, self.top, self.parked = "pit", self.box, 0.0, True
@@ -144,6 +166,8 @@ class PaceBot:
         self.parked = False
         if self.path == "pit":
             goal = min(kmh, PIT_KMH) if lead else PIT_KMH   # (the pit lane limit is respected both ways)
+            if not lead and self.s < self.box:   # coming in: it brakes for its box instead of stopping dead from the pit speed
+                goal = min(goal, max(10.0, math.sqrt(2 * PC_DOWN / 3.6 * (self.box - self.s)) * 3.6))
         else:
             goal = kmh if (lead or kmh > 0) else PIT_KMH   # (on the track and not leading: it keeps the pace it had, or goes in at the pit speed, as the hub does)
         self.top = min(goal, self.top + PC_UP * dt) if self.top < goal else max(goal, self.top - PC_DOWN * dt)
@@ -156,6 +180,8 @@ class PaceBot:
                 self.path, self.s = "fast", self.exit + (self.s - self.pit.total)
                 self.lap_s = 0.0   # (the out lap does not count)
             elif not lead and self.s >= self.box:
+                if prev < self.box:
+                    self.s = self.box   # (the last step does not carry it past: beside the line it must stand exactly in its box)
                 self.top, self.parked = 0.0, True   # (where it is: a car that was asked to come in after its box stops there, it does not jump back)
         else:
             tot = self.fast.total
@@ -284,6 +310,25 @@ def load_lines(content: str, track: str, config: str, lines: str, tries: int = 4
     raise FileNotFoundError(f"the lines of {track}/{config or '-'} keep changing")
 
 
+class NoBox(Exception):
+    """No known pit box for this slot on this track: the bot stays off the server rather than stand in the pit street."""
+
+
+def load_box(pits_dir: str, track: str, config: str, slot: int) -> tuple[float, float]:
+    """(x, z) of the box of `slot` from <pits_dir>/<track>/<config or ->.json (ops/extract_pits.py). The box of slot N is AC_PIT_N."""
+    m = _CSP_TRACK.fullmatch(track or "")
+    track = m.group(1) if m else track
+    try:
+        if any(p in (".", "..") or "/" in p or "\\" in p or "\0" in p for p in (track, config or "-")):
+            raise ValueError("not a folder name")
+        x, _, z = json.loads((Path(pits_dir) / track / f"{config or '-'}.json").read_text())[str(slot)]
+        if not (math.isfinite(x) and math.isfinite(z)):
+            raise ValueError("not a position")
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
+        raise NoBox(f"no pit box for slot {slot} of {track}/{config or '-'} ({type(e).__name__}): run ops/extract_pits.py") from None
+    return float(x), float(z)
+
+
 def wanted(base: str, server: int) -> bool:
     """Does the session want the bot on this server? Only a clear yes; the website or the manager being out is a no (it does not join a server it cannot be told about). A server that is not
     running (hibernated: nobody but the bot for the idle time) is a no too: the bot stays out and never keeps it awake; it joins again once a driver has woken it."""
@@ -306,6 +351,11 @@ def serve(args):
             link = None
             try:
                 bot = load_lines(args.content, d.track, d.track_config, args.lines, box_offset=args.box_offset)
+                pits = args.pits or (str(Path(args.lines).parent / "pace_pits") if args.lines else "")
+                try:
+                    bot.use_box(*load_box(pits, d.track, d.track_config, d.session_id))
+                except ValueError as e:
+                    raise NoBox(str(e)) from None
                 link = Link(args.base, args.server, bot, d)
                 threading.Thread(target=link.run, daemon=True).start()
                 print(f"pace bot in slot {d.session_id} on {d.track}/{d.track_config}", flush=True)
@@ -315,6 +365,10 @@ def serve(args):
                 if link:
                     link.stop.set()
                 d.disconnect()
+        except NoBox as e:
+            print(f"pace bot: {e}", flush=True)
+            time.sleep(NO_BOX_WAIT)
+            continue
         except (OSError, ConnectionError, fc.Refused, FileNotFoundError, ValueError) as e:
             print(f"pace bot: {e}; again in {delay:.0f} s", flush=True)
         time.sleep(delay)
@@ -329,7 +383,8 @@ if __name__ == "__main__":
     ap.add_argument("--name", default="Pace Car")
     ap.add_argument("--car", default="bmw_m3_e30")
     ap.add_argument("--tyre", default="", help="SHORT_NAME of a tyre compound of the car (data/tyres.ini): without it the other drivers see the car with no wheels")
-    ap.add_argument("--box-offset", type=float, default=0.0, help="metres from the pit lane line to the pit boxes, + = left of the direction of travel (0 = parks on the lane line)")
+    ap.add_argument("--box-offset", type=float, default=0.0, help="unused when the box comes from --pits (kept so that the running services still start)")
+    ap.add_argument("--pits", default="", help="the pit boxes (ops/extract_pits.py); default: pace_pits beside --lines")
     ap.add_argument("--password", default="")
     ap.add_argument("--server", type=int, required=True, help="the server id on the website")
     ap.add_argument("--base", required=True, help="the website, e.g. https://www.oppenpaddockracing.site")
