@@ -203,12 +203,13 @@ def test_public_races_show_the_penalised_classification_before_and_after_archivi
     def check(r):
         cls = r[0]["classification"]
         assert [e["driver_guid"] for e in cls[:3]] == [B, C, A] and cls[2]["original_position"] == 1 and cls[2]["adjusted_total_ms"] == 620000
-        assert r[0]["penalties"] == [{"driver_guid": A, "kind": "time", "value": 20000, "reason": "Contacto"}]   # nobody's username leaks
+        assert r[0]["penalties"] == [{"driver_guid": A, "kind": "time", "value": 20000, "reason": "Contacto", "source": "steward"}]   # nobody's username leaks
 
     before = races()
     check(before)
     assert api.post(f"{V}/championships/{cid}/archive", json={"confirm": "Publica"}).status_code == 200
-    assert races() == before   # the snapshot answers the same once the result file and the penalty rows are gone
+    assert before[0]["closed"] is False
+    assert races() == [{**r, "closed": True} for r in before]   # the snapshot answers the same once the result file and the penalty rows are gone (and is final)
 
 
 def test_cut_notices_are_warnings_the_director_confirms_dismisses_or_closes():
