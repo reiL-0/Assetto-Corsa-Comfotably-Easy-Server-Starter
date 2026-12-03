@@ -6,6 +6,8 @@ A championship just points at a set of already-written result files
 
 from __future__ import annotations
 
+from collections import Counter
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import select
@@ -13,7 +15,7 @@ from sqlmodel import select
 from app import content, requirements
 from app.db import SessionDep
 from app.leaguelock import serialized
-from app.models import DEFAULT_POINTS_SYSTEM, Championship, ChampionshipArchive, ChampionshipEvent, Event, LeagueMember, LeagueSuspension, Schedule, Server
+from app.models import DEFAULT_POINTS_SYSTEM, Championship, ChampionshipArchive, ChampionshipEvent, Event, LeagueMember, LeagueSuspension, Schedule, Server, ResultClose
 from app.results import apply_penalties, join_guids_for, non_racing_for, parse_result_file, penalties_for
 from app.rulebook import PRESETS, Rulebook, effective
 from app.schemas.servers import _folder_name, _setup_name
@@ -274,6 +276,14 @@ def _stage_places(parsed: dict, nonrun: frozenset) -> dict[str, list[tuple[int, 
     return out
 
 
+def _source(p) -> str:
+    """Where a penalty came from. A confirmed cuts warning (app/stewards/auto.py `cut_notices`) has no auto_key: its reason says it.
+    ponytail: a hand-written one whose reason starts the same also reads as cuts (it is about the same cuts); store the origin on Penalty if that ever differs."""
+    if p.auto_key:
+        return p.auto_key.split(":")[0]
+    return "cuts" if p.reason.startswith("Cortes de pista") else "steward"
+
+
 def score(sess, c: Championship) -> tuple[list[dict], list[dict]]:
     """(standings, races) of a running league, computed from its result files and the stewards' penalties. `standings` is the ranked table; `races` is, for every
     counted result in the order they were added, a summary the archive keeps (app/archive.py): the classification after penalties with the points each driver
@@ -297,6 +307,9 @@ def score(sess, c: Championship) -> tuple[list[dict], list[dict]]:
         parsed = apply_penalties(raw, pens, nonrun)
         scoring = parsed["type"] == "Race" and e.scores   # a practice counted without points is only listed. ponytail: only Race sessions score; add a per-event flag if a league wants qualy points
         rows = []
+        cut_laps: dict[str, int] | None = None   # laps with at least one track cut, per driver; None = this result does not say (not the same as 0)
+        if any(lap.get("cuts") is not None for lap in parsed["laps"]):
+            cut_laps = Counter(lap["driver_guid"] for lap in parsed["laps"] if lap.get("cuts") and (lap.get("lap_time_ms") or 0) > 0)
         stage_places = _stage_places(parsed, nonrun) if scoring and stage_table else {}   # {steam id: [(stage, place)]}: the first of the order at the end of each stage but the last
         staged: set[str] = set()
         laps_known = any(x["laps"] for x in parsed["classification"])   # (a result with no lap data cannot say who drove: no lap rule then)
@@ -314,7 +327,7 @@ def score(sess, c: Championship) -> tuple[list[dict], list[dict]]:
             rows.append({"stages": [{"stage": s, "place": p} for s, p in stages], "stage_points": stage_points, "total_points": points + stage_points - (entry["points_penalty"] if counts else 0),
                          "status": "DSQ" if entry["disqualified"] else "DNS" if dns else "DNF" if dnf else "", "position": pos, "original_position": entry["original_position"], "driver_guid": guid, "driver_name": entry["driver_name"], "car_model": entry["car_model"],
                          "best_lap_ms": entry["best_lap_ms"], "total_time_ms": entry["total_time_ms"], "adjusted_total_ms": entry["adjusted_total_ms"], "gap_ms": entry["gap_ms"],
-                         "laps": entry["laps"], "disqualified": entry["disqualified"], "points": points, "points_penalty": entry["points_penalty"] if counts else 0})
+                         "laps": entry["laps"], "disqualified": entry["disqualified"], "cut_laps": None if cut_laps is None else cut_laps[guid], "points": points, "points_penalty": entry["points_penalty"] if counts else 0})
             if not counts:
                 continue
             row = totals.setdefault(
@@ -330,7 +343,9 @@ def score(sess, c: Championship) -> tuple[list[dict], list[dict]]:
             row["races"] += 1
         races.append({"id": e.id, "scores": e.scores, "filename": e.filename, "server_id": e.server_id, "session_type": e.session_type or parsed["type"], "type": parsed["type"], "name": parsed["name"] or titles.get(e.event_id),
                       "track": parsed["track"], "track_config": parsed["track_config"], "classification": rows,
-                      "penalties": [{"driver_guid": x.driver_guid, "kind": x.kind, "value": x.value, "reason": x.reason, "created_by": x.created_by} for x in pens]})
+                      "closed": sess.get(ResultClose, (e.server_id, e.filename)) is not None,
+                      "penalties": [{"driver_guid": x.driver_guid, "kind": x.kind, "value": x.value, "reason": x.reason, "created_by": x.created_by,
+                                     "source": _source(x)} for x in pens]})
 
     ranked = sorted(totals.values(), key=lambda r: (-r["points"], -r["wins"]))
     for i, row in enumerate(ranked):
@@ -345,7 +360,8 @@ def races(championship_id: int, sess: SessionDep) -> list[dict]:
     c = _get(sess, championship_id)
     arch = sess.get(ChampionshipArchive, championship_id) if c.archived_at else None
     out = (arch.data.get("races", []) if arch else []) if c.archived_at else score(sess, c)[1]
-    return [{**r, "penalties": [{k: v for k, v in p.items() if k != "created_by"} for p in r.get("penalties", [])]} for r in out]
+    return [{**r, "closed": bool(arch) or r.get("closed", False),   # (an archived league takes no more penalties: its results are final)
+             "penalties": [{k: v for k, v in p.items() if k != "created_by"} for p in r.get("penalties", [])]} for r in out]
 
 
 @router.get("/{championship_id}/standings")

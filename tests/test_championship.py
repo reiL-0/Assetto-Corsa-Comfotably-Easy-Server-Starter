@@ -487,3 +487,35 @@ def test_a_dnf_below_the_minimum_scores_no_stage_points_either():
     client.post(f"/api/v1/championships/{cid}/events", json={"server_id": sid, "filename": "2026_11_10_2_00_RACE.json"})
     st = {s["driver_guid"]: s for s in client.get(f"/api/v1/championships/{cid}/standings").json()}
     assert st[B]["points"] == 0 and st[B]["stage_points"] == 0 and st[B]["stage_wins"] == 0 and st[A]["points"] == 40 + 9
+
+
+def test_races_tell_whether_the_result_is_closed_where_each_penalty_came_from_and_the_laps_with_cuts():
+    """What the site's ELO / safety rating reads (OPR WP elo_sync.py)."""
+    G1, G2 = "76561190000000001", "76561190000000002"
+    sid = client.post("/api/v1/servers", json={"name": "RatingFeed"}).json()["id"]
+    _write_race_result(sid, "race.json", [{"DriverName": "Ann", "DriverGuid": G1, "TotalTime": 100}, {"DriverName": "Bob", "DriverGuid": G2, "TotalTime": 102}])
+    path = Path(settings.data_dir) / "instances" / str(sid) / "results" / "race.json"
+    data = json.loads(path.read_text())
+    cid = client.post("/api/v1/championships", json={"name": "Feed"}).json()["id"]
+    assert client.post(f"/api/v1/championships/{cid}/events", json={"server_id": sid, "filename": "race.json"}).status_code == 201
+
+    def race():
+        return client.get(f"/api/v1/championships/{cid}/races").json()[0]
+
+    assert race()["closed"] is False and race()["classification"][0]["cut_laps"] is None   # no lap data: unknown, not zero
+    data["Laps"] = [{"DriverGuid": G1, "LapTime": 50, "Cuts": 3}, {"DriverGuid": G1, "LapTime": 50, "Cuts": 0}, {"DriverGuid": G2, "LapTime": 51, "Cuts": 0}]
+    path.write_text(json.dumps(data))
+    assert {r["driver_guid"]: r["cut_laps"] for r in race()["classification"]} == {G1: 1, G2: 0}   # LAPS with a cut, not cuts
+    base = f"/api/v1/servers/{sid}/results/race.json/penalties"
+    made = client.post(base, json={"driver_guid": G2, "kind": "time", "value": 5, "reason": "contacto"})
+    assert made.status_code == 201, made.text
+    assert race()["penalties"][0]["source"] == "steward" and "created_by" not in race()["penalties"][0]
+    assert client.post(f"{base}/close").status_code in (200, 201, 204)
+    assert race()["closed"] is True
+
+
+def test_a_confirmed_cuts_warning_is_still_reported_as_cuts():
+    from types import SimpleNamespace as P
+
+    from app.championship import _source
+    assert [_source(P(auto_key=k, reason=r)) for k, r in (("cuts:3", "x"), ("flag:1", "x"), (None, "Cortes de pista: 15"), (None, "Contacto"))] == ["cuts", "flag", "cuts", "steward"]
