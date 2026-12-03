@@ -27,9 +27,14 @@ def _setup():
 
 def _no_lines(track, config=""):
     shutil.rmtree(pitentry.lines_path(track, config), ignore_errors=True)
+    pitentry.boxes_path(track, config).unlink(missing_ok=True)
 
 
-def _keep_lines(track, config=""):
+def _keep_lines(track, config="", boxes=True):
+    if boxes:
+        p = pitentry.boxes_path(track, config)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"0": [0, 0, 0]}')
     d = pitentry.lines_path(track, config)
     d.mkdir(parents=True, exist_ok=True)
     for f in pitentry.LINES:
@@ -40,7 +45,7 @@ def test_the_bot_is_refused_without_lines_and_allowed_with_them():
     sid = _setup()
     _no_lines("botspa")
     r = api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "bot"})
-    assert r.status_code == 409 and "install the track again" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "upload the track again" in r.json()["detail"], r.text
     assert api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "real"}).status_code == 200, "a real driver or nobody never needs the lines"
     assert api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "off"}).status_code == 200
     _keep_lines("botspa")
@@ -89,7 +94,7 @@ def test_a_raw_config_edit_cannot_move_a_bot_session_to_a_track_without_lines():
     srv = api.get(f"{V}/servers/{sid}").json()
     other = {**srv["config"], "SERVER": {**srv["config"]["SERVER"], "TRACK": "nolinesatall", "CONFIG_TRACK": ""}}
     r = api.patch(f"{V}/servers/{sid}", json={"name": srv["name"], "config": other, "entry_list": srv["entry_list"]})
-    assert r.status_code == 409 and "install the track again" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "upload the track again" in r.json()["detail"], r.text
     same = {**srv["config"]}
     assert api.patch(f"{V}/servers/{sid}", json={"name": srv["name"], "config": same, "entry_list": srv["entry_list"]}).status_code == 200
 
@@ -107,3 +112,38 @@ def test_a_scheduled_apply_stores_the_session_without_the_bot():
         asyncio.run(ss.apply(sess, srv, body, held=True))
         sess.refresh(srv)
         assert srv.session["pace_source"] == "off", srv.session.get("pace_source")
+
+
+def test_lines_without_pit_boxes_are_not_enough():
+    sid = _setup()
+    _no_lines("botspa")
+    _keep_lines("botspa", boxes=False)
+    assert {t["track"]: t for t in content.list_tracks()}["botspa"]["base_ai_lines"] is False
+    r = api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "bot"})
+    assert r.status_code == 409 and "upload the track again" in r.json()["detail"], r.text
+
+
+def test_the_boxes_come_from_the_kn5_of_each_layout_and_a_new_upload_replaces_them(tmp_path):
+    import json
+    import struct
+
+    def name(s):
+        return struct.pack("<i", len(s)) + s.encode()
+
+    def dummy(n, pos, children=b"", count=0):
+        m = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, pos[0], pos[1], pos[2], 1.0]
+        return struct.pack("<i", 1) + name(n) + struct.pack("<i", count) + b"\x01" + struct.pack("<16f", *m) + children
+
+    top = tmp_path / "boxtrack"
+    for lay in ("gp", "bad"):
+        (top / lay / "data").mkdir(parents=True)
+    (top / "gp.kn5").write_bytes(b"sc6969" + struct.pack("<iiii", 6, 0, 0, 0) + dummy("root", (0, 0, 0), dummy("AC_PIT_3", (1, 2, 3)), 1))
+    (top / "models_gp.ini").write_text("[MODEL_0]\nFILE=gp.kn5\nPOSITION=10,0,0\n")
+    (top / "bad.kn5").write_bytes(b"not a model")
+    (top / "models_bad.ini").write_text("[MODEL_0]\nFILE=bad.kn5\n")
+    boxes = pitentry.boxes_of(top)
+    assert boxes == {"gp": {"3": [11.0, 2.0, 3.0]}}, boxes
+    pitentry.commit_boxes(boxes, "boxtrack")
+    assert json.loads(pitentry.boxes_path("boxtrack", "gp").read_text()) == boxes["gp"]
+    pitentry.commit_boxes({}, "boxtrack")
+    assert not pitentry.boxes_path("boxtrack", "gp").exists(), "boxes of an older upload do not stay"

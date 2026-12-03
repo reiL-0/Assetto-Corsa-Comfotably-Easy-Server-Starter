@@ -264,7 +264,7 @@ def _bot_keeps_its_lines(s: Server, config: dict) -> None:
     from app import pitentry   # (late: like the other helpers of this module that reach the content)
     srv = (config or {}).get("SERVER") or {}
     track, layout = csp.clean_track(str(srv.get("TRACK") or "")), str(srv.get("CONFIG_TRACK") or "")
-    if track and not pitentry.has_lines(track, layout):
+    if track and not pitentry.bot_ready(track, layout):
         raise HTTPException(409, server_service.no_lines_detail(track, layout))
 
 

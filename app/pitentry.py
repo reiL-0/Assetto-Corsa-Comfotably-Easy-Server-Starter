@@ -73,6 +73,7 @@ def store_path(track: str, config: str) -> Path | None:
 
 LINES = ("fast_lane.ai", "pit_lane.ai")   # what the pace bot drives on: the racing line and the pit lane axis
 MAX_LAYOUTS = 32   # layouts of one upload whose lines are kept (a real track has a handful)
+MAX_MODELS = 128   # different (.kn5, position) read for the pit boxes of one layout
 
 
 def lines_path(track: str, config: str) -> Path | None:
@@ -86,6 +87,62 @@ def has_lines(track: str, config: str = "") -> bool:
     """Whether the pace bot has both AI lines kept for this layout (`config` "" = the track itself): without them it cannot drive, so a session cannot name it."""
     d = lines_path(track, config or "")
     return bool(d) and all((d / f).is_file() for f in LINES)
+
+
+def boxes_path(track: str, config: str) -> Path | None:
+    """Where the pit boxes of a layout are kept (`<data_dir>/pace_pits/<track>/<layout or ->.json`, what ops/pace_bot.py reads); None for a name that could be a path."""
+    d = lines_path(track, config)
+    return Path(settings.data_dir) / "pace_pits" / track / f"{d.name}.json" if d else None
+
+
+def bot_ready(track: str, config: str = "") -> bool:
+    """Whether a session may name the pace bot: it needs the AI lines to drive AND the pit boxes to park."""
+    p = boxes_path(track, config or "")
+    return has_lines(track, config) and p.is_file()
+
+
+def boxes_of(track: Path) -> dict:
+    """BEFORE the cut (the .kn5 are not kept): {layout or "-": {slot: [x, y, z]}} from the AC_PIT_N dummies of an unpacked track. A layout whose models cannot be read has no entry."""
+    from app import kn5map
+    out, seen = {}, 0
+    read: dict = {}   # (file, position) -> its boxes: a models.ini that repeats a .kn5, or layouts sharing one, parse it once
+    for layout in [track, *(d for d in sorted(track.iterdir()) if d.is_dir())]:
+        name = "-" if layout == track else layout.name
+        if not (layout / "data").is_dir() or (layout != track and not NAME.fullmatch(name)) or seen >= MAX_LAYOUTS:
+            continue
+        seen += 1
+        ini = track / ("models.ini" if layout == track else f"models_{name}.ini")
+        pits: dict = {}
+        try:
+            mods = kn5map.models(ini) if ini.is_file() else [(f"{track.name}.kn5", (0.0, 0.0, 0.0))]
+            for key in list(dict.fromkeys(mods))[:MAX_MODELS]:
+                if key not in read and (track / key[0]).is_file():
+                    found: dict = {}
+                    kn5map.read_triangles(track / key[0], (), key[1], pits=found)
+                    read[key] = found
+                pits.update(read.get(key, {}))
+        except Exception as e:   # noqa: BLE001 - an uploaded binary: whatever is wrong with it, the upload goes on without boxes
+            log.warning("pit boxes of %s/%s not read: %s", track.name, name, e)
+            continue
+        pits = {str(k): v for k, v in sorted(pits.items()) if all(math.isfinite(c) for c in v)}
+        if pits:
+            out[name] = pits
+    return out
+
+
+def commit_boxes(boxes: dict, track: str) -> None:
+    """AFTER the track is installed (content lock held): the boxes of this upload replace the kept ones; a layout without boxes keeps none (old ones may not match the new track)."""
+    first = boxes_path(track, "")
+    if first is None:
+        return
+    shutil.rmtree(first.parent, ignore_errors=True)
+    for name, pits in boxes.items():
+        dest = boxes_path(track, "" if name == "-" else name)
+        if dest:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(".new-" + dest.name)
+            tmp.write_text(json.dumps(pits))
+            os.replace(tmp, dest)
 
 
 def stage_lines(track: Path, stage: Path) -> int:

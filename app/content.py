@@ -170,9 +170,9 @@ def list_tracks() -> list[dict]:
         said, seen = _oval_overrides(OVALS_KEY), _oval_overrides(DETECTED_KEY)
         for c in configs:
             c.update(_oval_fields(d, c["config"], said, seen))
-            c["ai_lines"] = pitentry.has_lines(d.name, c["config"] or "")   # (the pace bot's lines for this layout: the admin panel does not offer the bot without them)
+            c["ai_lines"] = pitentry.bot_ready(d.name, c["config"] or "")   # (AI lines AND pit boxes: the admin panel does not offer the bot without both)
         # (a track with only its base layout, or the base of one that has layouts, has no entry in `configs` unless it has a ui_track.json: its «oval» check lives here)
-        tracks.append({"track": d.name, "configs": configs, "base": base, "usable": base or bool(layouts), "base_oval": _oval_fields(d, None, said, seen) if base else None, "base_ai_lines": pitentry.has_lines(d.name, "")})
+        tracks.append({"track": d.name, "configs": configs, "base": base, "usable": base or bool(layouts), "base_oval": _oval_fields(d, None, said, seen) if base else None, "base_ai_lines": pitentry.bot_ready(d.name, "")})
     return tracks
 
 
@@ -332,6 +332,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
     stage = None   # the pace bot's copy of the track's AI lines: made before the cut, kept only if the track is installed
     kstage = None  # the .kn5 of layouts without a good map.png, moved aside before the cut: drawn into a map after the install (app/kn5map.py)
     layouts = []
+    boxes = {}     # the pit boxes of each layout, read from the .kn5 before the cut (pitentry.boxes_of)
     try:
         root = _safe(top.name)
         note = ""
@@ -348,6 +349,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                     pitentry.write_all(top)   # (before the cut: `ai/` does not stay on the server, the pit entry worked out from it does: in the manager's data folder, never in the track)
                     stage = Path(tempfile.mkdtemp(dir=_scratch()))
                     pitentry.stage_lines(top, stage)
+                    boxes = pitentry.boxes_of(top)   # (before the map's stage below moves the .kn5 away)
                     layouts = pitentry.report(top)   # (last: a failure here must not skip the entry or the lines)
                 except Exception:
                     import logging
@@ -383,6 +385,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                 try:
                     from app import pitentry
                     pitentry.commit_lines(stage, root)   # (the track is installed: now the lines of the pace bot are the new ones)
+                    pitentry.commit_boxes(boxes, root)
                 except Exception:
                     import logging
                     logging.getLogger("acmanager.content").exception("the pace lines of an uploaded track could not be kept; the upload goes on")
