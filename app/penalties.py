@@ -15,7 +15,7 @@ from app.live.raceaudit import record
 from app.auth import CurrentUser, require
 from app.db import SessionDep
 from app.models import Championship, ChampionshipEvent, Notice, Penalty, ResultClose, _now
-from app.results import TIMED, join_guids_for, parse_result_file, penalties_for
+from app.results import TIMED, aged_out, join_guids_for, parse_result_file, penalties_for
 from app.rulebook import effective, legacy_catalogue
 from app.servers import _get, result_path
 
@@ -75,7 +75,7 @@ _write = threading.Lock()   # check "is it closed?" and write under one candado:
 
 
 def _open(sess: SessionDep, server_id: int, filename: str) -> None:
-    if sess.get(ResultClose, (server_id, filename)):
+    if aged_out(filename) or sess.get(ResultClose, (server_id, filename)):
         raise HTTPException(409, "this result is closed: it takes no more penalties")
 
 
@@ -151,6 +151,8 @@ def add_penalty(server_id: int, filename: str, body: PenaltyIn, sess: SessionDep
 def reopen_result(server_id: int, filename: str, sess: SessionDep, user: CurrentUser) -> None:
     """Reopen a closed result for editing; closing already discarded its outstanding notices."""
     _existing_result(sess, server_id, filename)
+    if aged_out(filename):
+        raise HTTPException(409, "this result closed by itself, the race is more than 30 days old: it cannot be reopened")
     with _write:
         if sess.execute(delete(ResultClose).where(ResultClose.server_id == server_id, ResultClose.filename == filename)).rowcount != 1:
             sess.rollback()
@@ -210,7 +212,7 @@ def _notice(sess: SessionDep, server_id: int, filename: str, notice_id: int) -> 
 def list_notices(server_id: int, filename: str, sess: SessionDep) -> NoticesOut:
     parsed = _existing_result(sess, server_id, filename)
     rows = sess.exec(select(Notice).where(Notice.server_id == server_id, Notice.filename == filename).order_by(Notice.id)).all()
-    return NoticesOut(closed=bool(sess.get(ResultClose, (server_id, filename))), notices=[
+    return NoticesOut(closed=aged_out(filename) or bool(sess.get(ResultClose, (server_id, filename))), notices=[
         NoticeOut(id=n.id, driver_guid=n.driver_guid, driver_name=_driver_name(parsed, n.driver_guid), kind=n.kind, penalty_kind=n.penalty_kind,
                   value=n.value // 1000 if n.penalty_kind in TIMED else n.value, reason=n.reason) for n in rows])
 
