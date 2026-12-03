@@ -113,17 +113,17 @@ def check_content(body: SessionIn, wanted: list[str]) -> dict[str, list[str]]:
 def check_pace_lines(body: SessionIn, held: bool) -> SessionIn:
     """The pace bot drives on the track's AI lines (kept when the track is uploaded): a session that names it on a layout that has none is refused, and the admin is told to install the track again.
     `held` = a scheduled event loading itself (nobody there to answer): it must not fail to start for this, so it goes without a pace car (`off`) and says so in the log."""
-    if body.pace_source != "bot" or pitentry.has_lines(body.track, body.track_config):
+    if body.pace_source != "bot" or pitentry.bot_ready(body.track, body.track_config):
         return body
     if held:
-        log.warning("pace bot: %s/%s has no AI lines kept; the scheduled session starts without a pace car", body.track, body.track_config or "-")
+        log.warning("pace bot: %s/%s has no AI lines or pit boxes kept; the scheduled session starts without a pace car", body.track, body.track_config or "-")
         return body.model_copy(update={"pace_source": "off"})
     raise ServerError(409, no_lines_detail(body.track, body.track_config))
 
 
 def no_lines_detail(track: str, config: str = "") -> str:
-    return (f"the pace bot needs the AI lines of {track}{'/' + config if config else ''} (ai/fast_lane.ai and ai/pit_lane.ai) and none are kept: "
-            "install the track again with its ai/ folder (or upload its two lines) to use the bot")
+    return (f"the pace bot cannot be used on {track}{'/' + config if config else ''}: upload the track again "
+            "(with its ai/ folder and its .kn5 files) so its AI lines and pit boxes are kept")
 
 
 def _skin_for(skins: dict[str, list[str]], car: str, rand: bool) -> str:
