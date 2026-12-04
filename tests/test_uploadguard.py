@@ -43,7 +43,7 @@ def test_pack_keeps_what_acserver_reads_for_cars_and_tracks():
     assert not keep("car", "car.kn5") and not keep("car", "skins/red/body.dds") and not keep("car", "sfx/car.bank") and not keep("car", "ui/badge.png")
     assert keep("track", "data/surfaces.ini") and keep("track", "gp/data/surfaces.ini") and keep("track", "models.ini") and keep("track", "models_gp.ini")
     assert keep("track", "ui/gp/ui_track.json") and keep("track", "map.png")
-    assert not keep("track", "imola.kn5") and not keep("track", "texture/asphalt.dds") and not keep("track", "ai/fast_lane.ai")
+    assert keep("track", "imola.kn5") and keep("track", "IMOLA.KN5") and not keep("track", "gp/imola.kn5") and not keep("track", "texture/asphalt.dds") and not keep("track", "ai/fast_lane.ai")
 
 
 def test_pack_upload_drops_models_and_textures_but_keeps_skin_names():
@@ -170,7 +170,7 @@ def test_background_upload_reports_effective_kind_and_prunes_correctly(isolated_
     dest = content._content_dir() / f"{effective}s" / name
     assert (dest / marker).is_file()
     assert not (content._content_dir() / f"{asked}s" / name).exists()
-    assert not (dest / "model.kn5").exists()   # cars and tracks are always cut down, whatever `pack` says
+    assert (dest / "model.kn5").exists() == (effective == "track")
     if effective == "car":
         assert (dest / "data.acd").is_file() and not (dest / "data").exists()   # loose data/ is packed
         assert (dest / "ui/ui_car.json").is_file()
@@ -211,7 +211,7 @@ def test_track_upload_without_pack_keeps_only_server_files_and_the_live_map(isol
     assert r.status_code == 201, r.text
     d = content._tracks_dir() / "live_t"
     assert sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()) == [
-        "data/map.ini", "data/surfaces.ini", "map.png", "models.ini", "ui/ui_track.json"]
+        "data/map.ini", "data/surfaces.ini", "live_t.kn5", "map.png", "models.ini", "ui/ui_track.json"]
 
 
 def test_a_blocked_full_track_is_refused_even_though_it_is_cut_down_before_install(tmp_path):
@@ -289,3 +289,25 @@ def test_markers_ignore_the_case_of_names(tmp_path):
     assert uploadguard.find_content_root(tmp_path / "car") == (tmp_path / "car" / "audi", "car")
     assert uploadguard.find_content_root(tmp_path / "trk")[1] == "track"
     assert uploadguard.find_content_root(tmp_path / "trk2")[1] == "track"
+
+
+def test_a_new_version_of_a_track_takes_the_old_models_with_it_and_an_old_block_still_holds(tmp_path):
+    from sqlmodel import Session
+
+    from app import catalog
+    from app.models import BlockedHash
+    base = {"ver_t/models.ini": b"[MODEL_0]", "ver_t/data/surfaces.ini": b"[S]"}
+    for model in ("old.kn5", "new.kn5"):
+        r = client.post("/api/v1/content/tracks", files={"file": ("v.zip", _zip({**base, f"ver_t/{model}": model.encode()}), "application/zip")})
+        assert r.status_code == 201, r.text
+    assert [p.name for p in (content._tracks_dir() / "ver_t").glob("*.kn5")] == ["new.kn5"]
+    old_pack = {"models.ini": b"[MODEL_9]", "data/surfaces.ini": b"[S]"}   # what a claim recorded before: the pack without models
+    for name, data in old_pack.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    with Session(catalog.engine) as sess:
+        sess.add(BlockedHash(hash=catalog.digest_dir(tmp_path)[0], reason="claim"))
+        sess.commit()
+    files = {**{f"old_b/{k}": v for k, v in old_pack.items()}, "old_b/m.kn5": b"M"}
+    r = client.post("/api/v1/content/tracks", files={"file": ("b.zip", _zip(files), "application/zip")})
+    assert r.status_code == 403, r.text

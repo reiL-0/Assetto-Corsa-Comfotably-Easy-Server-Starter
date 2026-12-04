@@ -77,7 +77,7 @@ def test_a_car_and_a_track_are_told_apart_and_cut_to_the_server_pack(mode):
     assert (mode / "content" / "cars" / "my_car" / "data.acd").exists() and not (mode / "content" / "cars" / "my_car" / "body.kn5").exists(), "not cut to the pack"
     st = upload(make_zip({f"my_track/{k}": v for k, v in TRACK.items()}))
     assert st["state"] == "done" and st["kind"] == "track" and st["result"] == "my_track", st
-    assert (mode / "content" / "tracks" / "my_track" / "data" / "surfaces.ini").exists() and not (mode / "content" / "tracks" / "my_track" / "track.kn5").exists()
+    assert (mode / "content" / "tracks" / "my_track" / "data" / "surfaces.ini").exists() and (mode / "content" / "tracks" / "my_track" / "track.kn5").exists()
 
 
 def test_the_folder_may_sit_anywhere_inside_like_a_mod_ships_it(mode):

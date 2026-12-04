@@ -102,7 +102,7 @@ def bot_ready(track: str, config: str = "") -> bool:
 
 
 def boxes_of(track: Path) -> dict:
-    """BEFORE the cut (the .kn5 are not kept): {layout or "-": {slot: [x, y, z]}} from the AC_PIT_N dummies of an unpacked track. A layout whose models cannot be read has no entry."""
+    """BEFORE the cut: {layout or "-": {slot: [x, y, z]}} from the AC_PIT_N dummies of an unpacked track. A layout whose models cannot be read has no entry."""
     from app import kn5map
     out, seen = {}, 0
     read: dict = {}   # (file, position) -> its boxes: a models.ini that repeats a .kn5, or layouts sharing one, parse it once

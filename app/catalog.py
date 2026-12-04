@@ -46,10 +46,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def digest_dir(root: Path) -> tuple[str, int, int]:
-    """(hash, total bytes, file count) of a car/track folder."""
+def digest_dir(root: Path, root_models: bool = True) -> tuple[str, int, int]:
+    """(hash, total bytes, file count) of a car/track folder. `root_models=False` leaves out the root .kn5: the hash a track had when the server pack dropped them."""
     h, size, n = hashlib.sha256(), 0, 0
-    for f in sorted(p for p in root.rglob("*") if p.is_file()):
+    for f in sorted(p for p in root.rglob("*") if p.is_file() and (root_models or p.parent != root or p.suffix.lower() != ".kn5")):
         fh = hashlib.sha256()
         with f.open("rb") as fp:
             while chunk := fp.read(1 << 20):
