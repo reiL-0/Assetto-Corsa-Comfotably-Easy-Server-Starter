@@ -118,3 +118,44 @@ def test_no_kick_on_old_reports_and_race_alert_does_not_block_a_later_kick(monke
     now[0] += 55   # reports stop after the second warning; the old entry is still inside its 60 s
     action.tick([inst])
     assert not action._states.get((1, "g", 1), {}).get("tc", {}).get("kicked") and len(sent) == 2
+
+
+def test_required_apps_only_explicit_missing_and_separate_mode(monkeypatch):
+    from app.rulebook import RequiredApps
+    action._app_states.clear(); action._app_rules.clear(); action._app_tripped.clear()
+    now, sent, inst = _kick_world(monkeypatch, 1)
+    required = RequiredApps(apps=["lua/foo"], mode="kick")
+    for report in (None, {}, {"lua/foo": "?"}):
+        action.feed_apps(1, "g", 1, "d", required, report, lambda: "g")
+        assert not action._app_states.get((1, "g", 1), {})
+    for _ in range(7):
+        action.feed_apps(1, "g", 1, "d", required, {"lua/foo": "missing"}, lambda: "g")
+        action.feed(1, "g", 1, "d", {}, [{"key": "tc", "level": "odd"}], "off", None, lambda: "g")
+        action.tick([inst]); now[0] += 25
+    assert len(sent) == 3
+    action.feed_apps(1, "g", 1, "d", None, {}, lambda: "g")
+    assert not action._app_states
+
+
+def test_league_override_list_excludes_required_apps():
+    from app.league import rulebook_overrides, server_detectors
+    from app.models import Server
+    from app.rulebook import Rulebook
+    rb = Rulebook.model_validate({"detectors": {"required_apps": {"apps": ["lua/league"], "mode": "kick"}}})
+    assert "required_apps" not in rulebook_overrides(rb)
+    server = Server(name="test", rules={"detectors": {"required_apps": {"apps": ["lua/server"]}}})
+    assert server_detectors(server)[0].required_apps.apps == ["lua/server"]
+
+
+def test_required_apps_warn_does_not_disable_anticheat_kick(monkeypatch):
+    from app.rulebook import RequiredApps
+    action._app_states.clear(); action._app_rules.clear(); action._states.clear()
+    action._kicks.clear(); action._tripped.clear()
+    now, sent, inst = _kick_world(monkeypatch, 1)
+    required = RequiredApps(apps=["lua/foo"], mode="warn")
+    for _ in range(7):
+        action.feed_apps(1, "g", 1, "d", required, {"lua/foo": "missing"}, lambda: "g")
+        action.feed(1, "g", 1, "d", {}, [{"key": "tc", "level": "odd"}], "kick", None, lambda: "g")
+        action.tick([inst]); now[0] += 25
+    assert action._states[(1, "g", 1)]["tc"].get("kicked")
+    assert not action._app_states[(1, "g", 1)]["lua/foo"].get("kicked")

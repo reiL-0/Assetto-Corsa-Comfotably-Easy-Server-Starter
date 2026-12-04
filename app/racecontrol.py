@@ -919,7 +919,15 @@ class SetupIn(BaseModel):
     state: str | None = Field(default=None, max_length=20)
     hash: str | None = Field(default=None, max_length=16)
     shadow: ShadowIn | None = None
+    apps: dict[str, Literal["ok", "missing", "?"]] | None = Field(default=None, max_length=10)
     v: str | int | None = None
+
+    @field_validator("apps")
+    @classmethod
+    def _app_names(cls, apps):
+        if apps is not None and any(not re.fullmatch(r"(?:lua|python)/[A-Za-z0-9_-]{1,40}", name) for name in apps):
+            raise ValueError("invalid app name")
+        return apps
 
     @field_validator("spinners")
     @classmethod
@@ -934,7 +942,7 @@ class SetupIn(BaseModel):
 def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     """The CSP trainer of a car says what its setup is (`ac.getSetupSpinners()`), forwarded by the website, which found the car from the driver's telemetry token (the Steam ID). Compared against the
     fixed setup of that slot (app/setupcheck.py). 409 when the slot is not that Steam ID's. Answers the verdict's status. Self-declared evidence: nothing is decided here."""
-    _get(sess, server_id)
+    server = _get(sess, server_id)
     inst = _live(server_id)
     car = inst.acsp.cars.get(body.car_id) if inst else None
     if not car or car.get("driver_guid") != body.guid:
@@ -960,7 +968,10 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
         anticheat_log.log(server_id, "setup", body.guid, {"car": car.get("car_model"), "status": verdict["status"], "diff_count": len(keys), "diff_keys": keys})
     except Exception:
         log.exception("anti-cheat setup log")
+    from app.league import server_detectors
+    required = server_detectors(server)[0].required_apps
     try:
+        anticheat_action.feed_apps(server_id, body.guid, body.car_id, name, required, body.apps, occupant)
         anticheat_action.feed(server_id, body.guid, body.car_id, name, verdict, observed, anticheat_action.mode(sess, server_id), body.v, occupant)
     except Exception:
         log.exception("anti-cheat report failed for server %s", server_id)
@@ -968,7 +979,7 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
         inst.acsp.shadow.capture(body.car_id, body.guid, "setup_" + verdict["status"], "report")
     if any(o["level"] == "odd" for o in observed):
         inst.acsp.shadow.capture(body.car_id, body.guid, "declared", "report")
-    return {"status": verdict["status"]}
+    return {"status": verdict["status"], **({"required_apps": required.apps} if required else {})}
 
 
 class AnticheatActionIn(BaseModel):
