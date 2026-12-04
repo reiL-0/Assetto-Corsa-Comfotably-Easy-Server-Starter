@@ -166,3 +166,30 @@ def test_installed_content_is_sealed_without_asking(tmp_path):
     assert integrity.seal_new() >= 1                                                 # boot picks up what arrived by hand
     with Session(engine) as sess:
         assert "car:handmade" in integrity._seals(sess)
+
+
+def test_track_models_are_sealed_and_deleted_models_are_missing():
+    import hashlib
+    _, track, root = _content("kn5")
+    d = root / "content" / "tracks" / track
+    (d / "z.KN5").write_bytes(b"z model")
+    (d / "a.kn5").write_bytes(b"a model")
+    (d / "data" / "nested.kn5").write_bytes(b"nested")
+    files = integrity.track_files(track, "")
+    assert list(files)[-2:] == [f"content/tracks/{track}/a.kn5", f"content/tracks/{track}/z.KN5"]
+    assert files[f"content/tracks/{track}/a.kn5"] == hashlib.md5(b"a model").hexdigest()
+    assert api.post(f"{V}/integrity/seal", json={"track": track}).status_code == 200
+    (d / "a.kn5").unlink()
+    with Session(engine) as sess:
+        result = integrity.check({f"track:{track}:": {"label": track, "files": integrity.track_files(track, "")}}, integrity._seals(sess))[0]
+    assert result["status"] == "missing" and result["missing"] == [f"content/tracks/{track}/a.kn5"]
+
+
+def test_a_model_added_by_hand_is_reported_and_boot_never_approves_it():
+    _, track, root = _content("added")
+    assert api.post(f"{V}/integrity/seal", json={"track": track}).status_code == 200
+    (root / "content" / "tracks" / track / "road.kn5").write_bytes(b"model")
+    integrity.seal_new()
+    with Session(engine) as sess:
+        result = integrity.check({f"track:{track}:": {"label": track, "files": integrity.track_files(track, "")}}, integrity._seals(sess))[0]
+    assert result["status"] == "changed" and result["changed"] == [f"content/tracks/{track}/road.kn5"]

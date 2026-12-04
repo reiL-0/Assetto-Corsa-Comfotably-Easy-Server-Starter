@@ -73,7 +73,7 @@ def test_a_layout_without_a_good_map_is_drawn_and_one_with_it_is_left_alone(tmp_
     stage = tmp_path / "kn5-stage"
     stage.mkdir()
     assert kn5map.stage(top, stage) == 1
-    assert not (top / "road.kn5").exists() and (stage / "road.kn5").exists(), "moved aside before the cut"
+    assert (top / "road.kn5").exists() and (stage / "road.kn5").exists()
     out = tmp_path / "maps"
     assert kn5map.draw(stage, out) == {"gp": "ok"}
     ini = (out / "gp" / "map.ini").read_text()
@@ -123,7 +123,7 @@ def test_an_uploaded_track_without_a_map_gets_one_drawn_from_its_kn5_and_keeps_n
         zf.writestr("kn5_up_trk/ui/ui_track.json", '{"name": "kn5 test"}')
     r = TestClient(app, headers=ADMIN).post("/api/v1/content/tracks", files={"file": ("t.zip", buf.getvalue(), "application/zip")})
     assert r.status_code == 201, r.text
-    assert not list((_tracks_dir() / "kn5_up_trk").glob("*.kn5")), "the server pack keeps no .kn5"
+    assert (_tracks_dir() / "kn5_up_trk" / "kn5_up_trk.kn5").is_file()
     png = kn5map.maps_dir("kn5_up_trk") / "-" / "map.png"
     for _ in range(100):   # drawn in the background, by a child process
         if png.is_file() and not list(_scratch().glob("kn5-*")):

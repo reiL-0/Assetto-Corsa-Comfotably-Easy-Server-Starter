@@ -4,7 +4,7 @@ Pure functions (no I/O besides the files they are given), used by `content._extr
 - `check_names` / `check_zip`: refuse unsafe member names (absolute, `..`, backslash tricks, drive letters, NUL) and zip bombs (too many files, too many
   bytes once unpacked, a single file too big, an absurd compression ratio).
 - `keep_in_pack`: with `pack=True` an upload is cut down to what the server verifies and lists (`data.acd`/`data/`, the track's `surfaces.ini` and
-  `models*.ini`, the `ui_*.json` names, the skin folders): no `.kn5`, textures, sounds or `.psd`. A tested car went from 385 MB to 2.5 MB and the server
+  `models*.ini`, root track `.kn5`, the `ui_*.json` names, the skin folders): no car `.kn5`, textures, sounds or `.psd`. A tested car went from 385 MB to 2.5 MB and the server
   started the same (see todo/docker-plan.md). Players keep the full content on their own PC; the server never sends it.
 """
 
@@ -146,6 +146,8 @@ def keep_in_pack(kind: str, rel: str) -> bool:
             return True
         return low == ["ui", "ui_car.json"] or (len(low) == 3 and low[0] == "skins" and name == "ui_skin.json")
     # track: base and layout folders alike (`<layout>/data/…`, `models_<layout>.ini`, `ui/<layout>/ui_track.json`)
+    if len(low) == 1 and name.endswith(".kn5"):
+        return True
     if "data" in low[:-1]:
         return True
     return (name.startswith("models") and name.endswith(".ini")) or name in ("ui_track.json", "map.png", "outline.png", "preview.png")

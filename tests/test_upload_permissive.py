@@ -51,7 +51,7 @@ def test_a_mod_with_wrapper_folders_and_a_readme_installs_as_a_track(permissive,
     res = content._extract(_make(tmp_path, files, fmt), content._tracks_dir(), auto=True)
     assert str(res) == f"mod_{fmt}" and res.kind == "track"
     d = content._tracks_dir() / f"mod_{fmt}"
-    assert (d / "oval/data/surfaces.ini").is_file() and not (d / "big.kn5").exists()   # cut down to the server pack as always
+    assert (d / "oval/data/surfaces.ini").is_file() and (d / "big.kn5").exists()   # cut down to the server pack: the root .kn5 stays
 
 
 def test_the_kind_comes_from_the_folder_not_from_where_it_was_sent(permissive, tmp_path):

@@ -1,8 +1,8 @@
 """A live map (map.png + data/map.ini) drawn from a track's 3D model (.kn5), for a track that came without a usable map.png.
 
-Content Manager does this on the player's PC; a server pack keeps no .kn5, so it is done once, when the track is uploaded:
+Content Manager does this on the player's PC; here it is done once, when the track is uploaded:
   * `stage(top, dest)`   BEFORE the upload is cut down to the server pack: for every layout without a good map.png, the .kn5 files its models ini names are
-                         MOVED (a rename, no copy) into `dest`, with the layout's surface keys in plan.json. Nothing is kept in the track.
+                         copied into `dest`, with the layout's surface keys in plan.json. Root models remain in the track.
   * `start(stage, track)` AFTER the track is installed: a child process (`python -m app.kn5map`) draws the maps into `<data_dir>/track_maps/<track>/<layout or ->/`
                          with a time limit; the stage (and its .kn5) is deleted when it ends, whatever happens.
   * `generated(track, config, name)` the drawn map.png / map.ini, which the live map routes serve before the track's own (app/live/acsm.py).
@@ -247,7 +247,7 @@ def _layouts(top: Path) -> list[str]:
 
 
 def stage(top: Path, dest: Path) -> int:
-    """Move the .kn5 files of every layout without a good map.png into `dest` (before the cut) and write its plan. Returns the layouts planned."""
+    """Copy the .kn5 files of every layout without a good map.png into `dest` (before the cut) and write its plan. Returns the layouts planned."""
     plan, moved = {}, set()
     for lay in _layouts(top):
         base = top / lay if lay else top
@@ -263,7 +263,10 @@ def stage(top: Path, dest: Path) -> int:
             continue
         for f, _ in mods:
             if f not in moved:
-                os.replace(top / f, dest / f)
+                try:
+                    os.link(top / f, dest / f)   # (no second copy of a big model on the disk; the track's own one stays)
+                except OSError:
+                    shutil.copyfile(top / f, dest / f)
                 moved.add(f)
         plan[lay or "-"] = {"models": mods, "keys": list(keys)}
     if plan:

@@ -4,9 +4,9 @@ watch over the checksum failures it reports.
 acServer itself, when a driver joins, asks the client for the MD5 of a few files and compares them with its own copies;
 a mismatch gets the driver kicked (the server log shows «CHECKSUM: …», «Sending N checksum requests», «Car checksum <car> true»):
 - `system/data/surfaces.ini`;
-- the track's `data/surfaces.ini` (of the layout, when there is one) and its `models.ini` (`models_<layout>.ini`);
+- the track's `data/surfaces.ini` (of the layout, when there is one), its `models.ini` (`models_<layout>.ini`), and every root `.kn5`;
 - each car's `data.acd` (the physics: power, grip, weight…).
-It does NOT check models (kn5), skins, apps, Custom Shaders Patch or any other plugin, and the server has no setting to add files:
+It does NOT check car models, skins, apps, Custom Shaders Patch or any other plugin, and the server has no setting to add files:
 those cannot be enforced from here. So the reference is whatever sits in the server's `content/`: if that copy is altered
 (a wrong upload, a tampered file) every honest driver would be kicked and a cheat that matches the altered copy would pass.
 
@@ -52,7 +52,10 @@ def root() -> Path:
 
 
 def _md5(p: Path) -> str | None:
-    return hashlib.md5(p.read_bytes()).hexdigest() if p.is_file() else None
+    if not p.is_file():
+        return None
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "md5").hexdigest()
 
 
 def _folder_md5(p: Path) -> str | None:
@@ -79,7 +82,9 @@ def track_files(track: str, config: str) -> dict[str, str | None]:
     d = root() / "content" / "tracks" / track
     data = d / config / "data" if config else d / "data"
     models = d / f"models_{config}.ini" if config and (d / f"models_{config}.ini").is_file() else d / "models.ini"
-    return {_rel(data / "surfaces.ini"): _md5(data / "surfaces.ini"), _rel(models): _md5(models)}   # exactly the track lines acServer logs
+    files = {_rel(data / "surfaces.ini"): _md5(data / "surfaces.ini"), _rel(models): _md5(models)}
+    files.update({_rel(p): _md5(p) for p in sorted(d.iterdir()) if p.is_file() and p.suffix.lower() == ".kn5"} if d.is_dir() else {})
+    return files
 
 
 def system_files() -> dict[str, str | None]:
@@ -180,7 +185,7 @@ def check(items: dict[str, dict], seals: dict[str, ContentSeal]) -> list[dict]:
     for key, it in items.items():
         seal = seals.get(key)
         changed = sorted(f for f, h in it["files"].items() if seal and seal.files.get(f) != h)
-        missing = sorted(f for f, h in it["files"].items() if h is None)
+        missing = sorted({f for f, h in it["files"].items() if h is None} | (set(seal.files) - set(it["files"]) if seal else set()))
         status = "missing" if missing else "unsealed" if not seal else "changed" if changed else "ok"
         out.append({"key": key, "label": it["label"], "status": status, "files": it["files"], "changed": changed, "missing": missing,
                     "sealed_at": seal.sealed_at.isoformat() if seal else None})
@@ -190,7 +195,7 @@ def check(items: dict[str, dict], seals: dict[str, ContentSeal]) -> list[dict]:
 def problems(results: list[dict], mode: str) -> list[str]:
     """What stops («require») or is reported («warn»): changed and missing always; unsealed only when sealing is required."""
     bad = {"changed", "missing"} | ({"unsealed"} if mode == "require" else set())
-    return [f"{r['label']}: {r['status']}" + (f" ({', '.join(r['changed'] or r['missing'])})" if r["status"] in ("changed", "missing") else "") for r in results if r["status"] in bad]
+    return [f"{r['label']}: {r['status']}" + (f" ({', '.join(r['missing'] if r['status'] == 'missing' else r['changed'])})" if r["status"] in ("changed", "missing") else "") for r in results if r["status"] in bad]
 
 
 def gate(sess: Session, s: Server) -> None:

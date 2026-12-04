@@ -330,7 +330,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
     """Installs ONE unpacked car or track folder (`top`, of kind `found`) into its content folder: cut down to the server pack, checked against rights claims and the plan's
     space under the catalog lock, copied, sealed and recorded. Raises HTTPException / uploadguard.Rejected when that one cannot be installed."""
     stage = None   # the pace bot's copy of the track's AI lines: made before the cut, kept only if the track is installed
-    kstage = None  # the .kn5 of layouts without a good map.png, moved aside before the cut: drawn into a map after the install (app/kn5map.py)
+    kstage = None  # the .kn5 of layouts without a good map.png, copied before the cut: drawn into a map after the install (app/kn5map.py)
     layouts = []
     boxes = {}     # the pit boxes of each layout, read from the .kn5 before the cut (pitentry.boxes_of)
     try:
@@ -349,7 +349,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                     pitentry.write_all(top)   # (before the cut: `ai/` does not stay on the server, the pit entry worked out from it does: in the manager's data folder, never in the track)
                     stage = Path(tempfile.mkdtemp(dir=_scratch()))
                     pitentry.stage_lines(top, stage)
-                    boxes = pitentry.boxes_of(top)   # (before the map's stage below moves the .kn5 away)
+                    boxes = pitentry.boxes_of(top)   # (before the cut)
                     layouts = pitentry.report(top)   # (last: a failure here must not skip the entry or the lines)
                 except Exception:
                     import logging
@@ -358,7 +358,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                     from app import kn5map
                     kn5map.cleanup(_scratch())
                     kstage = Path(tempfile.mkdtemp(prefix="kn5-", dir=_scratch()))
-                    if not kn5map.stage(top, kstage):   # (before the cut: the server pack keeps no .kn5)
+                    if not kn5map.stage(top, kstage):   # (before the cut)
                         shutil.rmtree(kstage, ignore_errors=True)
                         kstage = None
                 except Exception:
@@ -377,8 +377,15 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                 if full_digest:
                     catalog.check_not_blocked(full_digest)   # again under the lock: a claim may have landed while the upload was cut down or waited
                 catalog.check_not_blocked(digest)   # removed after a rights claim: refused before anything is copied
+                if kind == "track":   # ...also one blocked while the server pack kept no .kn5
+                    catalog.check_not_blocked(catalog.digest_dir(top, root_models=False)[0])
             dest_parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(top, dest_parent / root, dirs_exist_ok=True)
+            if kind == "track":   # a new version brings its own models: acServer would go on demanding a stale one from every driver. An upload with NO .kn5 is a partial one: the models stay
+                models = {p.name for p in top.glob("*") if p.suffix.lower() == ".kn5"}
+                for old in (dest_parent / root).glob("*"):
+                    if models and old.suffix.lower() == ".kn5" and old.name not in models:
+                        old.unlink()
             if kind == "car" and (top / "data.acd").is_file():   # a new version of the physics replaces the old one: no stale loose `data/` beside the new data.acd (after the copy, so a failed copy never leaves a car without physics); skins still merge
                 shutil.rmtree(dest_parent / root / "data", ignore_errors=True)
             if stage is not None:
