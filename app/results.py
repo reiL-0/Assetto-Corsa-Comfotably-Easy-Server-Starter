@@ -27,6 +27,15 @@ STAGES_PENDING = "stages.pending"   # the same, while the race is on (the manage
 STAGES_SUFFIX = ".stages"   # <result file name without .json>.stages: the order at the end of every stage of a NASCAR race, {"stages": [{"stage": n, "order": [steam ids]}]} (app/racecontrol.py)
 FINISH_SUFFIX = ".finish"   # <unix time>.finish, written by the manager at the chequered flag of a NASCAR race (app/racecontrol.py): {"at": unix time, "laps": laps of the winner}
 
+PACE_SUFFIX = ".pace"   # <result file name without .json>.pace: JSON list of the Steam IDs the panel had as pace car during that session (app/racecontrol.py claim_pace)
+
+
+def read_pace(path: Path) -> frozenset[str]:
+    try:
+        return frozenset(str(g) for g in json.loads(path.with_suffix(PACE_SUFFIX).read_text()))
+    except (OSError, ValueError, TypeError):
+        return frozenset()
+
 
 def _pending_at(d: Path) -> float | None:
     try:
@@ -331,11 +340,13 @@ def penalties_for(sess: Session, server_id: int, filename: str) -> list[Penalty]
 
 
 def non_racing_for(sess: Session, server_id: int, filename: str) -> frozenset[str]:
-    """Steam IDs of the cars that do not race (safety car, race director, caster) in the league this result belongs to."""
+    """Steam IDs of who did not race in this result: the cars marked so in its league's roster (safety car, race director, caster) and whoever the panel had as pace car."""
+    from app.servers import result_path   # late: app.servers imports this module
+    pace = read_pace(result_path(server_id, filename))
     row = sess.exec(select(ChampionshipEvent).where(ChampionshipEvent.server_id == server_id, ChampionshipEvent.filename == filename)).first()
     if not row:
-        return frozenset()
-    return frozenset(sess.exec(select(LeagueMember.guid).where(LeagueMember.championship_id == row.championship_id, LeagueMember.non_racing)).all())
+        return pace
+    return pace | frozenset(sess.exec(select(LeagueMember.guid).where(LeagueMember.championship_id == row.championship_id, LeagueMember.non_racing)).all())
 
 
 def _gaps(cls: list[dict], race: bool) -> None:

@@ -534,3 +534,31 @@ def test_a_result_older_than_a_month_is_closed_by_itself():
     assert client.post(base, json={"driver_guid": "76561190000000001", "kind": "time", "value": 5, "reason": "tarde"}).status_code == 409
     assert client.get(f"{base}/notices").json()["closed"] is True
     assert client.delete(f"{base}/close").status_code == 409
+
+
+def test_whoever_the_panel_had_as_pace_car_does_not_count():
+    """Not in the roster: only the .pace file written at the end of the session says it."""
+    from types import SimpleNamespace
+    from app.racecontrol import _pace_seen, claim_pace
+    sid = client.post("/api/v1/servers", json={"name": "Pace seen"}).json()["id"]
+    pace = "76561190000000077"
+    _write_race_result(sid, "2026_3_4_20_5_RACE.json", [
+        {"DriverName": "Safety", "DriverGuid": pace, "TotalTime": 100},
+        {"DriverName": "Ann", "DriverGuid": "76561190000000001", "TotalTime": 101}])
+    _pace_seen[sid] = {pace}
+    claim_pace(sid, "results/2026_3_4_20_5_RACE.json")
+    assert sid not in _pace_seen
+    from app.live import racecontrol as live_rc
+    late = client.post("/api/v1/servers", json={"name": "Pace late"}).json()["id"]
+    _write_race_result(late, "late.json", [])
+    live_rc._states[late] = SimpleNamespace(pace_guid=pace)   # assigned a moment before the end: no periodic look saw him
+    claim_pace(late, "late.json")
+    live_rc._states.pop(late)
+    from app.results import read_pace
+    from app.servers import result_path
+    assert read_pace(result_path(late, "late.json")) == {pace}
+    cid = client.post("/api/v1/championships", json={"name": "Pace seen"}).json()["id"]
+    assert client.post(f"/api/v1/championships/{cid}/events", json={"server_id": sid, "filename": "2026_3_4_20_5_RACE.json"}).status_code == 201
+    race = client.get(f"/api/v1/championships/{cid}/races").json()[0]
+    assert [(r["driver_name"], r["position"]) for r in race["classification"]] == [("Ann", 1)]
+    assert client.get(f"/api/v1/servers/{sid}/results/2026_3_4_20_5_RACE.json/parsed").json()["non_racing"] == [pace]

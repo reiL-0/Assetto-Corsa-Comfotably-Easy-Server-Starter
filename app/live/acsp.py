@@ -588,6 +588,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         elif t == "end_session":
             from app.racecontrol import claim_stages   # the NASCAR stage order of the race that just ended becomes that result's own
             claim_stages(self.server_id, event["filename"])
+            from app.racecontrol import claim_pace
+            claim_pace(self.server_id, event["filename"])
             from app import knockoutlive   # (a stage of the knockout qualifying: its file is written down)
             knockoutlive.on_end(self, event["filename"])
         elif t == "new_connection":
