@@ -26,6 +26,10 @@ RULES = frozenset({"ai", "abs", "tc", "setup_diff"})
 _started = time.monotonic()
 _lock = threading.RLock()
 _states = {}
+_app_states = {}
+_app_kicks = {}
+_app_tripped = {}
+_app_rules = {}
 _grace = {}
 REPORT_EVERY_S = 30   # the trainer reports at least this often
 KICK_AFTER_WARNS_S = 30   # s of persistence after the second warning before the kick
@@ -68,17 +72,27 @@ def status(server_id, car_id, guid):
 
 def reset_slot(server_id, car_id):
     with _lock:
-        for key in list(_states):
-            if key[0] == server_id and key[2] == car_id:
-                del _states[key]
+        for states in (_states, _app_states):
+            for key in list(states):
+                if key[0] == server_id and key[2] == car_id:
+                    del states[key]
+
+
+def clear_apps(server_id):
+    with _lock:
+        for key in list(_app_states):
+            if key[0] == server_id:
+                del _app_states[key]
+        _app_rules.pop(server_id, None)
 
 
 def new_session(server_id):
     with _lock:
         _grace[server_id] = time.monotonic()
-        for key in list(_states):
-            if key[0] == server_id:
-                del _states[key]
+        for states in (_states, _app_states):
+            for key in list(states):
+                if key[0] == server_id:
+                    del states[key]
 
 
 def rules_for(verdict, observed):
@@ -112,41 +126,77 @@ def feed(server_id, guid, car_id, name, verdict, observed, action, version, occu
             entry["action"] = action
 
 
+def feed_apps(server_id, guid, car_id, name, required, apps, occupant):
+    now = time.monotonic()
+    key = (server_id, guid, car_id)
+    signature = (tuple(required.apps), required.mode) if required else None
+    with _lock:
+        if _app_rules.get(server_id) != signature:
+            for k in list(_app_states):
+                if k[0] == server_id:
+                    del _app_states[k]
+            _app_rules[server_id] = signature
+        for k in list(_app_states):
+            if k[0] == server_id and k[2] == car_id and k != key:
+                del _app_states[k]
+        if not required or occupant() != guid or now - max(_started, _grace.get(server_id, _started)) < 60:
+            _app_states.pop(key, None)
+            return
+        missing = {app for app in required.apps if (apps or {}).get(app) == "missing"}
+        state = _app_states.setdefault(key, {})
+        for app in list(state):
+            if app not in missing:
+                del state[app]
+        for app in missing:
+            entry = state.setdefault(app, {"first": now, "last": now, "count": 1, "warnings": 0, "name": name})
+            if now - entry["last"] >= 20:
+                entry["last"] = now
+                entry["count"] += 1
+            entry["action"] = required.mode
+
+
 def tick(instances):
     """Send due warnings on the ACSP event loop; stale evidence never acts."""
     from app.live.acsp import encode_send_chat
     now = time.monotonic()
     live = {inst.server_id: inst for inst in instances if inst.acsp}
     with _lock:
-        for (sid, guid, car_id), state in list(_states.items()):
-            inst = live.get(sid)
-            if not inst or (inst.acsp.cars.get(car_id) or {}).get("driver_guid") != guid:
-                del _states[(sid, guid, car_id)]
-                continue
-            for rule, entry in list(state.items()):
-                if entry.get("kicked"):
+        for states, is_app in ((_states, False), (_app_states, True)):
+            for (sid, guid, car_id), state in list(states.items()):
+                inst = live.get(sid)
+                if not inst or (inst.acsp.cars.get(car_id) or {}).get("driver_guid") != guid:
+                    del states[(sid, guid, car_id)]
                     continue
-                if now - entry["last"] > 60:
-                    del state[rule]
-                    continue
-                if entry["count"] < 3 or entry["last"] - entry["first"] < 60:
-                    continue
-                if entry["warnings"] == 0 or (entry["warnings"] == 1 and now - entry["warn_at"] >= 15):
-                    text = {"ai": "AI driving / conducción IA", "abs": "ABS forbidden / ABS prohibido", "tc": "TC forbidden / TC prohibido", "setup_diff": "locked setup differs / setup bloqueado diferente"}[rule]
-                    inst.acsp.send(encode_send_chat(car_id, "Anti-cheat: " + text))
-                    metrics.enqueue(sid, "anticheat_warn", guid=guid, name=entry["name"], value=rule)
-                    entry["warnings"] += 1
-                    entry["warn_at"] = now
-                elif entry["warnings"] >= 2 and now - entry["warn_at"] >= KICK_AFTER_WARNS_S and now - entry["last"] <= 2 * REPORT_EVERY_S:   # (the evidence is still arriving: a driver who went silent is not kicked on old reports)
-                    _maybe_kick(inst, sid, guid, car_id, rule, entry, now)
+                for rule, entry in list(state.items()):
+                    if entry.get("kicked"):
+                        continue
+                    if now - entry["last"] > 60:
+                        del state[rule]
+                        continue
+                    if entry["count"] < 3 or entry["last"] - entry["first"] < 60:
+                        continue
+                    if entry["warnings"] == 0 or (entry["warnings"] == 1 and now - entry["warn_at"] >= 15):
+                        text = ("required app missing / falta aplicación requerida: " + rule) if is_app else {"ai": "AI driving / conducción IA", "abs": "ABS forbidden / ABS prohibido", "tc": "TC forbidden / TC prohibido", "setup_diff": "locked setup differs / setup bloqueado diferente"}[rule]
+                        inst.acsp.send(encode_send_chat(car_id, "Anti-cheat: " + text))
+                        metrics.enqueue(sid, "anticheat_warn", guid=guid, name=entry["name"], value=rule)
+                        entry["warnings"] += 1
+                        entry["warn_at"] = now
+                    elif entry["warnings"] >= 2 and now - entry["warn_at"] >= KICK_AFTER_WARNS_S and now - entry["last"] <= 2 * REPORT_EVERY_S:   # (the evidence is still arriving: a driver who went silent is not kicked on old reports)
+                        _maybe_kick(inst, sid, guid, car_id, rule, entry, now, is_app)
 
 
-def _maybe_kick(inst, sid, guid, car_id, rule, entry, now):
+def _maybe_kick(inst, sid, guid, car_id, rule, entry, now, is_app=False):
     """Called under _lock, after two warnings and KICK_AFTER_WARNS_S more of the same rule. Reads the exempt list (a short query) just before acting."""
     from sqlmodel import Session
     from app.db import engine
     from app.live.acsp import encode_kick_user
-    if effective(sid, entry.get("action"), now) != "kick":
+    action = entry.get("action")
+    if is_app:
+        if action == "kick" and now - _app_tripped.get(sid, -BREAKER_HOLD_S) < BREAKER_HOLD_S:
+            action = "warn"
+    else:
+        action = effective(sid, action, now)
+    if action != "kick":
         return
     if (inst.acsp.session or {}).get("session_type") not in PRACTICE_QUALY:   # (a race: the warnings stand, the stewards decide)
         if not entry.get("alerted"):
@@ -166,10 +216,11 @@ def _maybe_kick(inst, sid, guid, car_id, rule, entry, now):
     inst.acsp.send(encode_kick_user(car_id))
     entry["kicked"] = True
     metrics.enqueue(sid, "anticheat_kick", guid=guid, name=entry["name"], value=rule)
-    hits = [t for t in _kicks.get((sid, rule), []) if now - t <= BREAKER_WINDOW_S] + [now]
-    _kicks[(sid, rule)] = hits
+    kicks, tripped = (_app_kicks, _app_tripped) if is_app else (_kicks, _tripped)
+    hits = [t for t in kicks.get((sid, rule), []) if now - t <= BREAKER_WINDOW_S] + [now]
+    kicks[(sid, rule)] = hits
     if len(hits) >= BREAKER_N:
-        _tripped[sid] = now
+        tripped[sid] = now
         metrics.enqueue(sid, "anticheat_breaker", value=rule)
 
 

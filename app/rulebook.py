@@ -210,6 +210,19 @@ class MandatoryPitRule(_Strict):
         return self
 
 
+class RequiredApps(_Strict):
+    apps: list[str] = Field(min_length=1, max_length=10)
+    mode: Literal["warn", "kick"] = "warn"
+
+    @field_validator("apps")
+    @classmethod
+    def _apps(cls, apps):
+        import re
+        if len(set(apps)) != len(apps) or any(not re.fullmatch(r"(?:lua|python)/[A-Za-z0-9_-]{1,40}", app) for app in apps):
+            raise ValueError("invalid or duplicate app name")
+        return apps
+
+
 class Detectors(_Strict):
     cuts: CutRule | None = None   # None = off
     drs: DrsRule | None = None   # None = off
@@ -223,6 +236,7 @@ class Detectors(_Strict):
     vsc: VscCfg = Field(default_factory=VscCfg)
     pit: PitCfg = Field(default_factory=PitCfg)
     mandatory_pit: MandatoryPitRule | None = None   # None = no mandatory stop
+    required_apps: RequiredApps | None = None
 
 
 class SlowCarRule(_Strict):

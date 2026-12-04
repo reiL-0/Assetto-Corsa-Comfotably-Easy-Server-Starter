@@ -472,11 +472,15 @@ def _store_rules(sess, s: Server, server_id: int, preset: str | None, detectors:
     inst = supervisor.get(server_id)
     if inst and inst.running and inst.acsp and (inst.acsp.session or {}).get("session_type") == 3:
         raise HTTPException(409, "race in progress: the rules are frozen")
+    previous_apps = league.server_detectors(s)[0].required_apps
     s.rules = {"preset": preset, "detectors": detectors, "neutralization": neutralization} if (preset or detectors or neutralization) else None
     sess.add(s)
     sess.commit()
     sess.refresh(s)
     league.invalidate_rule_cache(server_id)
+    if previous_apps != league.server_detectors(s)[0].required_apps:
+        from app import anticheat_action
+        anticheat_action.clear_apps(server_id)
     return _rules_view(s)
 
 

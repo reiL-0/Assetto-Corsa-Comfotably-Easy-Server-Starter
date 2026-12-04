@@ -230,7 +230,7 @@ def rulebook_overrides(rb) -> list[str]:
     even with every value at its default: the server's own neutralization settings are not used while a league's event runs)."""
     from app.rulebook import Detectors
     plain = Detectors()
-    return [n for n in Detectors.model_fields if getattr(rb.detectors, n) != getattr(plain, n)] + ["neutralization"]
+    return [n for n in Detectors.model_fields if n != "required_apps" and getattr(rb.detectors, n) != getattr(plain, n)] + ["neutralization"]
 
 
 def running_league_overrides(sess: Session, server_id: int) -> dict | None:
@@ -333,8 +333,9 @@ def effective_rules(server_id: int) -> dict:
             cut_from_server = drs_from_server = rb is None   # (a rule the SERVER brings is live only: no penalty goes to a league's results from it)
             if rb:   # the league decides only what it says: a section it left as the default (or, cuts and DRS, empty) is the server's
                 plain = type(det)()
+                det.required_apps = own.required_apps
                 for name in type(det).model_fields:
-                    if getattr(det, name) == getattr(plain, name):
+                    if name != "required_apps" and getattr(det, name) == getattr(plain, name):
                         setattr(det, name, getattr(own, name))
                 cut_from_server, drs_from_server = rb.detectors.cuts is None and own.cuts is not None, rb.detectors.drs is None and own.drs is not None
             cut = det.cuts
