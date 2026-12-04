@@ -53,6 +53,7 @@ class MemberIn(BaseModel):
     team: str = Field(default="", max_length=60)
     car: str = Field(default="", max_length=80)
     exempt: bool = False
+    elo_exempt: bool | None = None   # not held to an ELO requirement (invited driver); None = keep what is saved
     non_racing: bool = False  # safety car, race director, caster: on the entry list, but not racing
     in_pits: bool | None = None   # with non_racing: director / caster, spectator slot (start in the pits, not on the grid); False = the pace car, in front; None = keep what is saved (an older panel does not send it)
     number: str | None = Field(default=None, pattern=r"^[0-9]{0,3}$")   # the driver's number, 0-3 ASCII digits as text; None = keep what is saved (an older panel does not send it); "" = clear it
@@ -64,6 +65,7 @@ class MemberIn(BaseModel):
 
 
 class MemberOut(MemberIn):
+    elo_exempt: bool = False
     in_pits: bool = False
     number: str = ""
     skin: str = ""
@@ -99,7 +101,7 @@ def _league(sess: Session, championship_id: int, writing: bool = False) -> Champ
 
 def _status(sess: Session, c: Championship, m: LeagueMember, at: float) -> MemberOut:
     laps = valid_laps(sess, m.guid, at - c.practice_days * 86400, at)
-    return MemberOut(guid=m.guid, name=m.name, team=m.team, car=m.car, skin=m.skin, fixed_setup=m.fixed_setup, number=m.number, exempt=m.exempt, non_racing=m.non_racing, in_pits=m.in_pits, laps=laps, eligible=is_eligible(c, m, laps))
+    return MemberOut(guid=m.guid, name=m.name, team=m.team, car=m.car, skin=m.skin, fixed_setup=m.fixed_setup, number=m.number, exempt=m.exempt, elo_exempt=m.elo_exempt, non_racing=m.non_racing, in_pits=m.in_pits, laps=laps, eligible=is_eligible(c, m, laps))
 
 
 @router.get("", response_model=list[MemberOut])
@@ -116,7 +118,7 @@ def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> Member
     """Add a driver or update the one with that Steam ID."""
     c = _league(sess, championship_id, writing=True)
     fields, old = body.model_dump(), sess.get(LeagueMember, (championship_id, body.guid))
-    for k, empty in (("skin", ""), ("fixed_setup", ""), ("in_pits", False), ("number", "")):   # not sent = what was saved stays
+    for k, empty in (("skin", ""), ("fixed_setup", ""), ("in_pits", False), ("number", ""), ("elo_exempt", False)):   # not sent = what was saved stays
         if fields[k] is None:
             fields[k] = getattr(old, k) if old else empty
     if fields["fixed_setup"] and not (content.setups_dir() / f"{fields['fixed_setup']}.ini").is_file():

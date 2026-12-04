@@ -562,3 +562,11 @@ def test_whoever_the_panel_had_as_pace_car_does_not_count():
     race = client.get(f"/api/v1/championships/{cid}/races").json()[0]
     assert [(r["driver_name"], r["position"]) for r in race["classification"]] == [("Ann", 1)]
     assert client.get(f"/api/v1/servers/{sid}/results/2026_3_4_20_5_RACE.json/parsed").json()["non_racing"] == [pace]
+
+
+def test_elo_exempt_is_its_own_flag_and_an_older_panel_keeps_it():
+    cid = client.post("/api/v1/championships", json={"name": "Invitados"}).json()["id"]
+    url, g = f"/api/v1/championships/{cid}/members", "76561190000000042"
+    assert client.post(url, json={"guid": g, "elo_exempt": True}).json()["elo_exempt"] is True
+    row = client.post(url, json={"guid": g, "name": "Invitado"}).json()   # a save that does not send it
+    assert row["elo_exempt"] is True and row["exempt"] is False

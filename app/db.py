@@ -264,6 +264,12 @@ def _m018_record_sectors(con: sqlite3.Connection) -> None:
                 con.execute(f'ALTER TABLE "track_records" ADD COLUMN "{col}" INTEGER')
 
 
+def _m020_member_elo_exempt(con: sqlite3.Connection) -> None:
+    """`league_members.elo_exempt` (0 = the ELO requirement, once there is one, applies)."""
+    if "elo_exempt" not in {row[1] for row in con.execute('PRAGMA table_info("league_members")')}:
+        con.execute('ALTER TABLE "league_members" ADD COLUMN "elo_exempt" BOOLEAN NOT NULL DEFAULT 0')
+
+
 MIGRATIONS = [   # (version, function): append only, never edit or reorder one that has been released
     (1, _m001_add_missing_columns),
     (2, _m002_domain_defaults_and_indexes),
@@ -284,6 +290,7 @@ MIGRATIONS = [   # (version, function): append only, never edit or reorder one t
     (17, _m017_pit_rule_per_server),
     (18, _m018_record_sectors),
     (19, _m019_schedule_rulebook_snapshot),
+    (20, _m020_member_elo_exempt),
 ]
 
 
