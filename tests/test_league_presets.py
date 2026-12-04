@@ -340,3 +340,22 @@ def test_migration_010_adds_the_number_column_to_every_member_empty(tmp_path, mo
     db.init_db()   # a rerun changes nothing
     assert con.execute("SELECT count(*) FROM league_members").fetchone() == (1,)
     con.close()
+
+
+def test_migration_020_gives_every_existing_member_the_elo_requirement(tmp_path, monkeypatch):
+    path = tmp_path / "v19.db"
+    monkeypatch.setattr(db, "engine", create_engine(f"sqlite:///{path}"))
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:19])
+    db.init_db()
+    con = sqlite3.connect(path)
+    con.execute("ALTER TABLE league_members DROP COLUMN elo_exempt")
+    con.execute("INSERT INTO championships (id, name, points_system, practice_required, practice_laps, practice_days, created_at, archived_by) VALUES (1, 'Vieja', '[25]', 0, 5, 7, '2026-01-01', '')")
+    con.execute("INSERT INTO league_members (championship_id, guid, name, team, car, skin, fixed_setup, number, exempt, non_racing, in_pits) VALUES (1, '76561198000000099', 'Ana', 'Rojo', 'bmw', '', '', '07', 1, 0, 0)")
+    con.commit()
+    con.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(db, "engine", create_engine(f"sqlite:///{path}"))
+    db.init_db()
+    con = sqlite3.connect(path)
+    assert con.execute("SELECT name, team, number, exempt, elo_exempt FROM league_members").fetchall() == [("Ana", "Rojo", "07", 1, 0)]
+    con.close()
