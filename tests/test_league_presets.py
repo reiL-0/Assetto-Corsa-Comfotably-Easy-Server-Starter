@@ -35,7 +35,7 @@ def test_migration_007_adds_the_preset_columns_and_keeps_every_league_as_it_was(
     monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:6])
     db.init_db()
     con = sqlite3.connect(path)   # a deployed database before 007
-    for table, cols in (("championships", ("car_setups", "requirements")), ("league_members", ("skin", "fixed_setup", "in_pits", "number"))):
+    for table, cols in (("championships", ("car_setups", "requirements")), ("league_members", ("skin", "fixed_setup", "in_pits", "number", "elo_exempt"))):
         for col in cols:
             con.execute(f'ALTER TABLE {table} DROP COLUMN {col}')
     con.execute("INSERT INTO championships (id, name, points_system, practice_required, practice_laps, practice_days, created_at, archived_by) VALUES (1, 'Vieja', '[25]', 0, 5, 7, '2026-01-01', '')")
@@ -48,7 +48,7 @@ def test_migration_007_adds_the_preset_columns_and_keeps_every_league_as_it_was(
     con = sqlite3.connect(path)
     assert con.execute("SELECT skin, fixed_setup FROM league_members").fetchall() == [("", "")]
     assert con.execute("SELECT car_setups, requirements FROM championships").fetchall() == [(None, None)]
-    assert [r[0] for r in con.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    assert [r[0] for r in con.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     db.init_db()   # a rerun changes nothing
     con.close()
 
@@ -326,6 +326,7 @@ def test_migration_010_adds_the_number_column_to_every_member_empty(tmp_path, mo
     db.init_db()
     con = sqlite3.connect(path)   # a deployed database before 010: no number column
     con.execute("ALTER TABLE league_members DROP COLUMN number")
+    con.execute("ALTER TABLE league_members DROP COLUMN elo_exempt")
     con.execute("INSERT INTO championships (id, name, points_system, practice_required, practice_laps, practice_days, created_at, archived_by) VALUES (1, 'Vieja', '[25]', 0, 5, 7, '2026-01-01', '')")
     con.execute("INSERT INTO league_members (championship_id, guid, name, team, car, exempt, non_racing, skin, fixed_setup, in_pits) VALUES (1, '76561198000000099', 'Ana', '', 'bmw', 0, 0, '', '', 0)")
     con.commit()
@@ -335,7 +336,26 @@ def test_migration_010_adds_the_number_column_to_every_member_empty(tmp_path, mo
     db.init_db()
     con = sqlite3.connect(path)
     assert con.execute("SELECT name, number FROM league_members").fetchall() == [("Ana", "")]
-    assert [r[0] for r in con.execute("SELECT version FROM schema_migrations ORDER BY version")][-3:] == [17, 18, 19]
+    assert [r[0] for r in con.execute("SELECT version FROM schema_migrations ORDER BY version")][-3:] == [18, 19, 20]
     db.init_db()   # a rerun changes nothing
     assert con.execute("SELECT count(*) FROM league_members").fetchone() == (1,)
+    con.close()
+
+
+def test_migration_020_gives_every_existing_member_the_elo_requirement(tmp_path, monkeypatch):
+    path = tmp_path / "v19.db"
+    monkeypatch.setattr(db, "engine", create_engine(f"sqlite:///{path}"))
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:19])
+    db.init_db()
+    con = sqlite3.connect(path)
+    con.execute("ALTER TABLE league_members DROP COLUMN elo_exempt")
+    con.execute("INSERT INTO championships (id, name, points_system, practice_required, practice_laps, practice_days, created_at, archived_by) VALUES (1, 'Vieja', '[25]', 0, 5, 7, '2026-01-01', '')")
+    con.execute("INSERT INTO league_members (championship_id, guid, name, team, car, skin, fixed_setup, number, exempt, non_racing, in_pits) VALUES (1, '76561198000000099', 'Ana', 'Rojo', 'bmw', '', '', '07', 1, 0, 0)")
+    con.commit()
+    con.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(db, "engine", create_engine(f"sqlite:///{path}"))
+    db.init_db()
+    con = sqlite3.connect(path)
+    assert con.execute("SELECT name, team, number, exempt, elo_exempt FROM league_members").fetchall() == [("Ana", "Rojo", "07", 1, 0)]
     con.close()
