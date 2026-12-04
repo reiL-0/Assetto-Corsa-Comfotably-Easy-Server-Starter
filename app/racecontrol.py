@@ -42,7 +42,7 @@ from app.auth import CurrentUser, require, require_any
 from app.config import settings
 from app.db import SessionDep, engine
 from app.models import GiveBackDue, LeagueMember, NeutralDue, Server, Setting
-from app.results import unsaved_race_finish, FINISH_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
+from app.results import unsaved_race_finish, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
 from app.live.racecontrol import RaceControl, GRACE_DEFAULT, GRACE_MAX, GRACE_MIN, LAPS_MAX, NEXT_SESSION_DELAY, PACE_CAR_KMH, PACE_MAX, PACE_MIN, RACE_TYPE, TOL_DEFAULT, TOL_MAX, _lock, flag_rules_of, flag_rules_peek, flag_rules_stale, cut_rule_of, drs_rule_of, drs_rule_peek, drs_rule_stale, flag_modes_of, flag_modes_peek, flag_modes_stale, give_back_rule_of, give_back_rule_peek, give_back_rule_stale, speed_kmh, state_of
@@ -385,6 +385,9 @@ def slot_of(cars: dict, steam_id: str) -> int | None:
     return next((i for i, c in cars.items() if steam_id and (c.get("driver_guid") or "") == steam_id), None)
 
 
+_pace_seen: dict[int, set[str]] = {}   # {server_id: who the panel had as pace car in the session being played}, until claim_pace files it
+
+
 def pace_car_check() -> None:
     """The pace car is a driver: its slot follows him when he connects or reconnects, and it is empty while he is away (he stays named, so he is the pace car again when he comes back)."""
     for inst in supervisor.live():
@@ -395,6 +398,7 @@ def pace_car_check() -> None:
             rc.set_pace_car(slot_of(inst.acsp.cars, want), getattr(inst, "pace_kmh", None) or PACE_CAR_KMH, want)   # (the session's speed, 120 when it says none)
         if rc and rc.pace_guid:
             rc.follow_pace_driver(slot_of(inst.acsp.cars, rc.pace_guid))
+            _pace_seen.setdefault(inst.server_id, set()).add(rc.pace_guid)
         if getattr(inst.acsp, "rolling_pending", False):   # the race began without its pace car (it connected late, e.g. the bot reconnecting after a restart)
             a = inst.acsp
             lights = max(a.session_t0, a.session_started + ((a.session or {}).get("wait_time") or 0))   # (acServer's clock puts the lights after the wait; the wait itself if a clock read said 0)
@@ -1336,6 +1340,19 @@ def _record_stage(server_id: int, inst, rc) -> None:
         log.exception("could not write the stage order of server %s", server_id)
         with _lock:
             rc.stage_log.pop(stage, None)   # (not saved: the next look at this stage tries again)
+
+
+def claim_pace(server_id: int, filename: str) -> None:
+    """The session ended and acServer wrote `filename`: who was the pace car in it is kept beside the result, so those laps never count for them (results.non_racing_for).
+    ponytail: only this process's memory; a manager restart mid-session or a lost end-of-session message leaves the roster's «no compite» as the only mark."""
+    name = re.split(r"[\\/]", str(filename))[-1]
+    from app.gridtimes import pace_guid
+    seen = _pace_seen.pop(server_id, set()) | ({pace_guid(server_id)} - {""})   # (and whoever is it right now: named after the last periodic look)
+    if seen and name.endswith(".json"):
+        try:
+            (_results_dir(server_id) / (name[: -len(".json")] + PACE_SUFFIX)).write_text(json.dumps(sorted(seen)))
+        except OSError:
+            log.exception("could not write who drove the pace car in %s", name)
 
 
 def claim_stages(server_id: int, filename: str) -> None:

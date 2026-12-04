@@ -598,7 +598,10 @@ def parsed_result(server_id: int, filename: str, sess: SessionDep, raw: bool = F
     if not p.is_file():
         raise HTTPException(404, "result not found")
     parsed = parse_result_file(p, lambda: join_guids_for(sess, p))
-    return parsed if raw else apply_penalties(parsed, penalties_for(sess, server_id, filename), non_racing_for(sess, server_id, filename))
+    if raw:
+        return parsed
+    out = non_racing_for(sess, server_id, filename)
+    return {**apply_penalties(parsed, penalties_for(sess, server_id, filename), out), "non_racing": sorted(out)}   # (the site leaves these drivers out of its statistics)
 
 
 # --- ACSP: live timing, chat, live map, admin actions ----------------------
