@@ -9,6 +9,8 @@ Checks (each is name -> error text or None):
   manager  GET $WATCHDOG_MANAGER/healthz must answer 200            (default http://127.0.0.1:8080)
   backup   $WATCHDOG_BACKUP_STATUS (opr-backup's status.json): last run ok, off-site ok, not older than 36 h
   disk     the partition of $WATCHDOG_DISK_PATH under $WATCHDOG_DISK_PCT % full  (default / and 85)
+  fds      no process of $WATCHDOG_FD_UNITS (default "oprweb,acm") over $WATCHDOG_FD_PCT % (default 50) of its open-files limit: a descriptor leak is announced
+           while there is still room (2026-12-05: the site answered 502 at 1024 of 1024)
   extra    $WATCHDOG_URLS = "name=url,name=url": each must answer 200 (e.g. the site, later the CDMX tunnel's far end)
 
 A check must fail FAILS_NEEDED runs in a row before it is announced (no noise from a restart), is repeated every REPEAT_H hours
@@ -67,11 +69,32 @@ def check_disk(path, limit):
     return f"disco al {pct:.0f} % ({u.free // 2**30} GB libres)" if pct >= limit else None
 
 
+def check_fds(units, pct, cgroups="/sys/fs/cgroup/system.slice", proc="/proc"):
+    over = []
+    for unit in filter(None, (u.strip() for u in units.split(","))):
+        # a unit that is not running has no processes: that is the manager's and the URLs' checks' business
+        try:
+            pids = (Path(cgroups) / f"{unit}.service" / "cgroup.procs").read_text().split()
+        except FileNotFoundError:
+            continue
+        for pid in pids:
+            try:
+                used = len(os.listdir(f"{proc}/{pid}/fd"))
+                line = next(x for x in Path(f"{proc}/{pid}/limits").read_text().splitlines() if x.startswith("Max open files"))
+            except FileNotFoundError:
+                continue   # the process ended meanwhile
+            limit = int(line.split()[3])
+            if used * 100 >= limit * pct:
+                over.append(f"{unit} (pid {pid}): {used} de {limit} descriptores abiertos")
+    return "; ".join(over)[:300] or None
+
+
 def run_checks(env, now):
     checks = [
         ("manager", lambda: get(env.get("WATCHDOG_MANAGER", "http://127.0.0.1:8080").rstrip("/") + "/healthz")),
         ("backup", lambda: check_backup(env.get("WATCHDOG_BACKUP_STATUS", "/var/lib/opr-backup/status.json"), now)),
         ("disk", lambda: check_disk(env.get("WATCHDOG_DISK_PATH", "/"), int(env.get("WATCHDOG_DISK_PCT", "85")))),
+        ("fds", lambda: check_fds(env.get("WATCHDOG_FD_UNITS", "oprweb,acm"), int(env.get("WATCHDOG_FD_PCT", "50")))),
     ]
     for pair in filter(None, (env.get("WATCHDOG_URLS") or "").split(",")):
         name, _, url = pair.partition("=")
