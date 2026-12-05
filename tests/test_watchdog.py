@@ -31,9 +31,10 @@ def test_checks_are_isolated(watchdog, monkeypatch):
         raise PermissionError("denied")
 
     monkeypatch.setattr(watchdog, "check_disk", inaccessible)
+    monkeypatch.setattr(watchdog, "check_fds", lambda *args: None)
     results = watchdog.run_checks({"WATCHDOG_URLS": "site=http://example.test"}, 100)
     assert results == {"manager": "HTTP 502", "backup": "backup failed",
-                       "disk": "no se pudo comprobar disk: PermissionError: denied", "site": None}
+                       "disk": "no se pudo comprobar disk: PermissionError: denied", "site": None, "fds": None}
     monkeypatch.setattr(watchdog, "check_backup", inaccessible)
     assert "PermissionError" in watchdog.run_checks({}, 100)["backup"]
 
@@ -257,3 +258,18 @@ def test_recovery_delivery_is_retried(watchdog, monkeypatch, tmp_path):
 def test_selftest_without_network(watchdog, monkeypatch):
     monkeypatch.setattr(watchdog, "get", lambda *args: "connection refused")
     watchdog.selftest()
+
+
+def test_descriptor_leak_is_announced(watchdog, tmp_path):
+    unit = tmp_path / "cg" / "web.service"
+    unit.mkdir(parents=True)
+    (unit / "cgroup.procs").write_text("7\n8\n")   # 8 ended meanwhile
+    fd = tmp_path / "proc" / "7" / "fd"
+    fd.mkdir(parents=True)
+    (fd.parent / "limits").write_text("Max open files            10                   20                   files\n")
+    check = lambda: watchdog.check_fds("web,stopped", 50, tmp_path / "cg", tmp_path / "proc")
+    for i in range(4):
+        (fd / str(i)).touch()
+    assert check() is None
+    (fd / "4").touch()
+    assert check() == "web (pid 7): 5 de 10 descriptores abiertos"
