@@ -434,6 +434,28 @@ def test_the_directors_white_flag_is_the_last_lap_in_a_laps_race_and_in_a_timed_
     pkt, orig = last_lap_bytes(timed, 7, 12 * 60000 + 5000)
     assert pkt == acsp.encode_set_session_info(2, "Race", 3, 0, 12, 60) and orig == {"laps": 0, "time_min": 30}   # the time is up: the next crossing is the chequered
     assert last_lap_bytes({**laps_race, "session_type": 2}, 7, 0) is None
+    assert last_lap_bytes(laps_race, 19, 0) is None
+    assert last_lap_bytes(laps_race, 5, 0)[0] == acsp.encode_set_session_info(2, "Race", 3, 6, 0, 60)
+    assert last_lap_bytes(laps_race, 0, 0) is None
+
+
+def test_directors_white_flag_uses_board_laps(live, monkeypatch):
+    from app.live.board import Driver
+    from app.racecontrol import apply_last_lap
+    sid, client, sent = live
+    client.session = {"session_type": 3, "session_index": 2, "name": "Race", "laps": 20, "time_min": 0, "wait_time": 60}
+    rc = state_of(sid, True, client.session, create=True)
+    rc.leader_laps_seen, rc.lap_base, rc.pace_car = 0, 1, 4
+    client.board.drivers = [Driver(car_id=3, laps=5), Driver(car_id=4, laps=15), Driver(car_id=5, laps=19, connected=False)]   # (4 = the pace car; 5 retired with more laps: neither is the leader)
+    events = []
+    monkeypatch.setattr(rc, "audit", lambda kind, **fields: events.append((kind, fields)))
+    apply_last_lap(supervisor._instances[sid], rc, "white")
+    assert sent == [acsp.encode_set_session_info(2, "Race", 3, 6, 0, 60)]
+    assert events == [("last_lap_cut", {"laps_before": 20, "laps_after": 6, "minutes": 0, "leader_laps": 5, "executed": True})]
+    rc.last_lap_orig = None
+    client.board.drivers[0].laps = 19
+    apply_last_lap(supervisor._instances[sid], rc, "white")
+    assert len(sent) == 1 and len(events) == 1
 
 
 def test_pit_speed_is_sanctioned_once_per_pass_with_the_servers_penalty_and_the_managers_own_speed(live):
