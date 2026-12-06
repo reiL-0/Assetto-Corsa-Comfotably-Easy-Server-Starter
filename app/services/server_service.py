@@ -240,6 +240,15 @@ def check_slots(config: dict, entry_list: list) -> None:
     n = max(n, len(entry_list))
     if n > settings.max_slots:
         raise ServerError(400, f"this plan allows {settings.max_slots} slots per server at most (asked for {n})")
+    srv = config.get("SERVER") or {}
+    check_pitboxes(str(srv.get("TRACK") or ""), str(srv.get("CONFIG_TRACK") or ""), n)
+
+
+def check_pitboxes(track: str, config: str, slots: int) -> None:
+    """A track layout holds as many cars as it has pit boxes (its ui_track.json says; a track that does not say has no cap)."""
+    boxes = content.pitboxes(track, config)
+    if boxes and slots > boxes:
+        raise ServerError(400, f"this track has {boxes} pit boxes: {slots} slots do not fit")
 
 
 def write_instance(s: Server) -> Path:
@@ -279,6 +288,7 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     cars = list(dict.fromkeys(e.model for e in body.entries)) if body.entries else body.cars
     if (len(body.entries) or body.max_clients) > settings.max_slots:
         raise ServerError(400, f"this plan allows {settings.max_slots} slots per server at most (asked for {len(body.entries) or body.max_clients})")
+    check_pitboxes(body.track, body.track_config, len(body.entries) or body.max_clients)
     skins = check_content(body, cars)
     body = check_pace_lines(body, held)
     wanted_setups = {e.fixed_setup for e in body.entries if e.fixed_setup} | set(body.car_setups.values())
@@ -344,10 +354,11 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     s.session = {**body.model_dump(exclude={"admin_password", "restart"}), "race_est_min": est}
     s.session["rulebook_revision"] = (hashlib.sha256(body.rulebook_snapshot.model_dump_json().encode()).hexdigest()
                                       if body.rulebook_snapshot else None)
+    bop = {m: (c.ballast, c.restrictor) for c in body.classes for m in c.models}   # a class's balance of performance, by car model: below the slot's own value, above the session's general one
     if body.entries:   # (SPECTATOR_MODE is always 0: acServer panics on 1, "Spectator mode not supported"; a caster is a normal slot that sits in the pits, `spectator` only drops his ballast/restrictor)
         s.entry_list = [
             {"MODEL": e.model, "SKIN": e.skin or _skin_for(skins, e.model, body.random_skins), "SPECTATOR_MODE": 0,
-             "DRIVERNAME": e.driver_name, "TEAM": e.team, "GUID": e.guid, "BALLAST": e.ballast or (0 if e.spectator else body.ballast), "RESTRICTOR": e.restrictor or (0 if e.spectator else body.restrictor),   # (the pace car / a spectator is not weighed down)
+             "DRIVERNAME": e.driver_name, "TEAM": e.team, "GUID": e.guid, "BALLAST": e.ballast or (0 if e.spectator else bop.get(e.model, (0, 0))[0] or body.ballast), "RESTRICTOR": e.restrictor or (0 if e.spectator else bop.get(e.model, (0, 0))[1] or body.restrictor),   # (the pace car / a spectator is not weighed down)
             
              **({"FIXED_SETUP": f"{setup}.ini"} if (setup := e.fixed_setup or body.car_setups.get(e.model)) else {})}   # its own setup, else the one set for its car
             for e in body.entries
@@ -355,7 +366,7 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     else:  # one open slot per client: the models in the counts asked for (grouped), or in turns; the skin is the pack's first (clients pick their own)
         plan = [car for car, n in body.car_counts.items() for _ in range(n)] if body.car_counts else [cars[i % len(cars)] for i in range(body.max_clients)]
         s.entry_list = [
-            {"MODEL": car, "SKIN": _skin_for(skins, car, body.random_skins), **({"BALLAST": body.ballast} if body.ballast else {}), **({"RESTRICTOR": body.restrictor} if body.restrictor else {}),
+            {"MODEL": car, "SKIN": _skin_for(skins, car, body.random_skins), **({"BALLAST": b} if (b := bop.get(car, (0, 0))[0] or body.ballast) else {}), **({"RESTRICTOR": r} if (r := bop.get(car, (0, 0))[1] or body.restrictor) else {}),
              **({"FIXED_SETUP": f"{body.car_setups[car]}.ini"} if car in body.car_setups else {})}
             for car in plan
         ]

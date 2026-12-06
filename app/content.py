@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -144,6 +145,22 @@ def list_cars() -> list[dict]:
     return cars
 
 
+_FOLDER = re.compile(r"^(?!.*\.\.)\w[\w .\-]*(?<! )\Z")   # one folder name: no separators, no "..", nothing hidden
+
+
+def pitboxes(track: str, config: str = "") -> int | None:
+    """The pit boxes (= most cars) a track layout holds, from its own ui_track.json («pitboxes», a string in the game's files); None when it does not say or it is not a positive whole number."""
+    if not _FOLDER.match(track) or (config and not _FOLDER.match(config)):
+        return None
+    ui = _tracks_dir() / track / "ui"
+    meta = _read_json((ui / config if config else ui) / "ui_track.json")
+    try:
+        n = int(str(meta.get("pitboxes")).strip()) if isinstance(meta, dict) else 0   # (valid JSON is not always an object)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
 def list_tracks() -> list[dict]:
     from app import pitentry   # (late, like the upload code below: the lines kept for the pace bot)
     tracks = []
@@ -170,6 +187,7 @@ def list_tracks() -> list[dict]:
         said, seen = _oval_overrides(OVALS_KEY), _oval_overrides(DETECTED_KEY)
         for c in configs:
             c.update(_oval_fields(d, c["config"], said, seen))
+            c["pitboxes"] = pitboxes(d.name, c["config"] or "")   # the panel shows it and the entry list may not exceed it
             c["ai_lines"] = pitentry.bot_ready(d.name, c["config"] or "")   # (AI lines AND pit boxes: the admin panel does not offer the bot without both)
         # (a track with only its base layout, or the base of one that has layouts, has no entry in `configs` unless it has a ui_track.json: its «oval» check lives here)
         tracks.append({"track": d.name, "configs": configs, "base": base, "usable": base or bool(layouts), "base_oval": _oval_fields(d, None, said, seen) if base else None, "base_ai_lines": pitentry.bot_ready(d.name, "")})

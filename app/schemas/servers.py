@@ -174,6 +174,15 @@ class SequenceStep(BaseModel):
         return self
 
 
+class ClassIn(BaseModel):
+    """A racing class of a multi-class race (endurance): the car models in it and its Balance of Performance. The LIST order is the speed order (the fastest class first)."""
+
+    name: str = Field(min_length=1, max_length=12)
+    models: list[str] = Field(min_length=1, max_length=20)
+    ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot of these models whose own ballast is 0 (it wins over the session's general ballast)
+    restrictor: int = Field(default=0, ge=0, le=100)  # %, same rule
+
+
 class SessionIn(BaseModel):
     """What the admin panel's "new session" form sends."""
 
@@ -200,6 +209,7 @@ class SessionIn(BaseModel):
     pace_kmh: int | None = Field(default=None, ge=30, le=250)   # the speed the pace car leads at when this session names him (the same range as a VSC: PACE_MIN..PACE_MAX of app/live/racecontrol.py); None = 120. The director's own choice in the live panel stands over it
     pace_source: Literal["off", "bot", "real"] = "real"   # who is the pace car: "real" = the driver of `pace_steam_id` (a person, as always), "bot" = the pace bot of this server (ops/pace_bot.py; its SteamID is the manager's `pace_bot_steam_id`), "off" = nobody (the cautions run without a pace car). An older session without it is "real"
     pace_steam_id: str | None = Field(default=None, pattern=r"^[0-9]{17}$")   # the pace car's driver (SteamID): named once when the server starts or the session is applied; the director can change it afterwards
+    classes: list[ClassIn] = Field(default_factory=list, max_length=6)   # multi-class race: model -> class, with the class's ballast / restrictor; the live board ranks each class apart (app/classes.py)
     ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot (open ones too) whose own ballast is 0: a driver's own value wins
     restrictor: int = Field(default=0, ge=0, le=100)   # % for every slot whose own restrictor is 0, same rule
     random_skins: bool = False   # each open slot (and each entry with no skin) gets a random skin of its car instead of the pack's first
@@ -272,6 +282,14 @@ class SessionIn(BaseModel):
     def _nascar_is_rolling(self) -> SessionIn:
         if self.nascar and self.rolling not in (None, "nascar"):
             raise ValueError("rolling: una carrera NASCAR siempre es rolling start (nascar)")
+        return self
+
+    @model_validator(mode="after")
+    def _classes_are_apart(self) -> SessionIn:
+        names = [c.name.strip().lower() for c in self.classes]
+        models = [m for c in self.classes for m in c.models]
+        if len(set(names)) != len(names) or len(set(models)) != len(models):
+            raise ValueError("classes: a class name and a car model belong to one class only")
         return self
 
     @model_validator(mode="after")

@@ -27,12 +27,25 @@ def leaderboard(server_id: int) -> dict:
     if not inst or not inst.running:
         raise HTTPException(409, "server not running")  # 4xx, not 5xx: a stopped server is normal and must not count as a manager error; sites treat a failed fetch as "offline"
     if inst.acsp:
-        return inst.acsp.board.leaderboard()
+        return _with_classes(server_id, inst.acsp.board.leaderboard())
     out = inst.logboard.board.leaderboard()   # no plugin socket (yet): the same table read from acServer's log
     info = _read_json(inst.cwd / "info.json")
     track, _, config = csp.clean_track(str(info.get("track", ""))).partition("-")
     out.update(ServerName=info.get("name", ""), Track=track, TrackConfig=config)
-    return out
+    return _with_classes(server_id, out)
+
+
+def _with_classes(server_id: int, lb: dict) -> dict:
+    """The class of each car, its place in the class and its team (app/classes.py), from the applied session and entry list."""
+    from sqlmodel import Session
+
+    from app import classes
+    from app.db import engine
+    from app.models import Server
+    with Session(engine) as s:
+        srv = s.get(Server, server_id)
+        classes.decorate(lb, (srv.session or {}).get("classes"), srv.entry_list) if srv else None
+    return lb
 
 
 @router.get("/api/live-timings/kept.json")
