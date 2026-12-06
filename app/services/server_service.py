@@ -24,7 +24,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from app import carfamilies, content, csp, integrity, pitentry, practicekeep, supervisor, timeline
+from app import carfamilies, content, csp, endurance, integrity, pitentry, practicekeep, supervisor, timeline
 from app.live import racecontrol as live_rc
 from app.config import settings
 from app.models import Server
@@ -383,6 +383,9 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     if inst:
         inst.nascar_config = (s.session or {}).get("nascar")
         inst.cuts_off = tuple(body.cuts_off)
+        if inst.acsp:
+            inst.acsp.board.shared = endurance.shared_slots(s.entry_list)   # (a swap car added or taken out by this set-up)
+            inst.acsp.endurance_rules = (s.session or {}).get("endurance")
         if live_rc.rolling_mode(s.session) != old_rolling:   # (the same again must not undo the style the director chose since)
             live_rc.load_rolling(server_id, inst, s.session)
         new_pace = pace_guid_of(s.session)

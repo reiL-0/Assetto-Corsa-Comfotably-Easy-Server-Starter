@@ -392,6 +392,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.done_ids: list[int] = []   # the cars acServer marked completed, in its order, as of the last lap event
         self.finish_flag_pending = False   # the winner was named under a caution: the chequered flag waits for the green
         self.board = LiveBoard()  # live timing table, read by app.live.acsm
+        self.endurance_rules: dict | None = None   # Server.session["endurance"] (max_stint_min...): the reminders to pit and the report read it (app/endurance.py); replaced on apply
+        self._stint_sent: set = set()   # the reminders already sent (each one goes once per driver's run)
         self.field = Field()  # where every car is along the track (laps + spline, unwrapped): the caution procedures read it, app/live/caution.py
         self.gearing = Gearing(server_id)   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
         self.shadow = Shadow(server_id)   # anti-cheat shadow mode (app/live/shadow.py): lap clock against ours, position jumps and freezes, the black box; shown at /admin/setup, never acted on
@@ -841,6 +843,12 @@ class ACSPClient(asyncio.DatagramProtocol):
                 await asyncio.to_thread(anticheat_log.flush)
             except Exception:
                 log.exception("anti-cheat calibration sweep")
+            try:
+                from app import endurance
+                for car_id, text in endurance.remind(self.board, self.endurance_rules, time.time(), self._stint_sent):
+                    self.send(encode_send_chat(car_id, text))
+            except Exception:
+                log.exception("endurance reminders")
             for car_id, car in list(self.cars.items()):
                 self._asked[car_id] = car.get("driver_guid")
                 self.send(encode_get_car_info(car_id))
@@ -864,7 +872,8 @@ async def connect(
     loop = asyncio.get_running_loop()
     protocol = ACSPClient(server_id)
     protocol.car_slots = car_slots
-    from app import practicekeep   # late: it imports the board, and the board is imported here
+    from app import endurance, practicekeep   # late: practicekeep imports the board, and the board is imported here
+    protocol.board.shared, protocol.endurance_rules = endurance.load(server_id)   # the cars of a driver swap (a GUID «a;b»): one car for all its drivers; and the time-at-the-wheel rules
     if kept := practicekeep.load(server_id):
         practicekeep.seed(protocol.board, kept.drivers)
     await loop.create_datagram_endpoint(

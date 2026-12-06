@@ -359,3 +359,21 @@ def test_migration_020_gives_every_existing_member_the_elo_requirement(tmp_path,
     con = sqlite3.connect(path)
     assert con.execute("SELECT name, team, number, exempt, elo_exempt FROM league_members").fetchall() == [("Ana", "Rojo", "07", 1, 0)]
     con.close()
+
+
+def test_an_endurance_event_shares_cars_by_team_and_pools_its_spectators():
+    lid = _league()["id"]
+    _member(lid, A, car="bmw", team="Rojo")
+    _member(lid, B, car="bmw", team="Rojo")
+    _member(lid, "76561198000000021", car="bmw", team="Azul")
+    _member(lid, "76561198000000098", car="bmw", non_racing=True, in_pits=True)
+    _member(lid, "76561198000000099", car="bmw", non_racing=True, in_pits=True)
+    with Session(engine) as s:
+        ev = Event(title="E1", league_id=lid, data={"name": "e1", "track": "spa", "cars": ["bmw"], "team_cars": True, "spectator_slots": 1})
+        plain = Event(title="R1", league_id=lid, data={"name": "r1", "track": "spa", "cars": ["bmw"]})
+        s.add(ev); s.add(plain); s.commit()
+        got = session_for(s, ev, time.time()).entries
+        before = session_for(s, plain, time.time()).entries
+    assert [(e.team, e.spectator, sorted(e.guid.split(";"))) for e in got] == [
+        ("Rojo", False, sorted([A, B])), ("Azul", False, ["76561198000000021"]), ("", True, ["76561198000000098", "76561198000000099"])]   # (the roster comes by name)
+    assert len(before) == 5   # the same roster without the switches: one slot per driver, as it always was

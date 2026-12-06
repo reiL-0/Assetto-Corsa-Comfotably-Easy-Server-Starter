@@ -43,6 +43,7 @@ class Driver:
     last_cuts: int = 0      # cuts of the last completed lap (the live page strikes it through)
     hits: int = 0           # contacts this session, with a car or the wall
     speed_kmh: float = 0.0  # now (last position packet)
+    stints: list[dict] = field(default_factory=list)   # who sat in this car and for how long this session: [{"guid", "name", "start", "end"}] (epoch s; end None = still there). Endurance reads it (app/endurance.py)
 
 
 class LiveBoard:
@@ -53,6 +54,7 @@ class LiveBoard:
         self.session_at = 0.0  # wall clock when it arrived: elapsed time keeps running from there
         self.keep_next = False  # the drivers of the kept practice (app/practicekeep.py) were seeded: the next practice session does not wipe them
         self.drivers: list[Driver] = []
+        self.shared: frozenset[int] = frozenset()  # the car ids shared by several drivers (a GUID «a;b» in the entry list, app/endurance.py): one car, whoever sits in it
         self._sector_track: dict[int, dict] = {}  # car_id -> {"last_t", "last_s", "t_start", "t_s1", "t_s2", "pending"}
         self._lap_invalid: dict[int, object] = {}  # car_id -> the lap in progress was ruled invalid by the manager (DRS used while closed, in practice / qualifying): it is not a valid lap when completed (acServer's own table does not know it)
         # the live page's feed (lists replaced or appended whole: a reader on another thread copies them with a slice)
@@ -156,6 +158,21 @@ class LiveBoard:
             return None, 0
         return max(0, round((tb - ta) * 1000)), 0
 
+    @staticmethod
+    def _open_stint(d: Driver, now: float) -> None:
+        """The driver now in the car starts a stint, unless it is the one who already has it open (a sweep's answer about the same driver)."""
+        if d.stints and d.stints[-1]["end"] is None:
+            if d.stints[-1]["guid"] == d.guid:
+                return
+            d.stints[-1]["end"] = now   # (another driver took the car without a close: his stint ends where this one starts)
+        if d.connected:
+            d.stints.append({"guid": d.guid, "name": d.name, "start": now, "end": None})
+
+    @staticmethod
+    def _close_stint(d: Driver, now: float) -> None:
+        if d.stints and d.stints[-1]["end"] is None:
+            d.stints[-1]["end"] = now
+
     def _by_car(self, car_id: int) -> Driver | None:
         """Newest driver that used this car slot (slots are reused by whoever joins next)."""
         return next((d for d in reversed(self.drivers) if d.car_id == car_id and d.connected), None)
@@ -220,6 +237,8 @@ class LiveBoard:
                     self.drivers = [d for d in self.drivers if d.connected]
                     for d in self.drivers:
                         self._reset(d)
+                        d.stints = []   # (a new session counts the time at the wheel from its start)
+                        self._open_stint(d, now)
                     self._lap_invalid.clear()
                 self._wraps, self._marks, self._last_spline, self.grid, self._grid_frozen = {}, {}, {}, {}, False
                 self.contacts, self.events = [], []
@@ -228,10 +247,15 @@ class LiveBoard:
         elif t == "new_connection":
             here = self._by_car(e["car_id"])
             same = bool(e.get("answer") and here and e["driver_guid"] and here.guid == e["driver_guid"])   # only acServer's ANSWER (car_info) about the same driver still in the slot: the manager asks every SWEEP_S
+            shared = e["car_id"] in self.shared
             if not same:   # (it reset his sectors and his invalid lap every 10 s: no lap ever got its sectors, 2026-11-26; a real connection, even of the same driver, starts from nothing)
                 self._sector_track.pop(e["car_id"], None)
-                self._forget_slot(e["car_id"])
-            old = next((d for d in self.drivers if e["driver_guid"] and d.guid == e["driver_guid"]), None)
+                if not shared:
+                    self._forget_slot(e["car_id"])   # (a shared car keeps its race progress: the car did not move, another driver sat in it)
+            if shared:   # the car of a swap: its laps and its place stay, only the driver changes (never a driver of another car: a guid search would move him)
+                old = next((d for d in reversed(self.drivers) if d.car_id == e["car_id"]), None)
+            else:
+                old = next((d for d in self.drivers if e["driver_guid"] and d.guid == e["driver_guid"] and d.car_id not in self.shared), None)
             d = old or Driver(car_id=e["car_id"])
             with self._inv_lock:
                 d.car_id, d.connected = e["car_id"], True
@@ -239,17 +263,20 @@ class LiveBoard:
                 d.model, d.skin = e["car_model"], e["car_skin"]
                 if not old:
                     self.drivers.append(d)
+                self._open_stint(d, now)
                 if not same:
                     self._lap_invalid.pop(e["car_id"], None)   # (whoever sat there before leaves nothing behind)
             if not e.get("answer"):
                 self._event("join", now, d)
         elif t == "connection_closed":
             self._sector_track.pop(e["car_id"], None)
-            self._forget_slot(e["car_id"])
+            if e["car_id"] not in self.shared:
+                self._forget_slot(e["car_id"])
             with self._inv_lock:
                 d = self._by_car(e["car_id"])
                 if d:
                     d.connected = False
+                    self._close_stint(d, now)
                 self._lap_invalid.pop(e["car_id"], None)   # (a lap ruled invalid does not follow the driver to his next slot)
             if d:
                 self._event("leave", now, d)

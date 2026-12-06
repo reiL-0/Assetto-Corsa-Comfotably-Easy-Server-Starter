@@ -30,7 +30,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, func, select
 
-from app import content, discord, metrics
+from app import content, discord, endurance, metrics
 from app.db import SessionDep
 from app.config import settings
 from app.auth import CurrentUser
@@ -167,7 +167,7 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
             (ok if st.eligible else out).append(st)
     if not ok:
         raise HTTPException(409, f"league {c.name!r}: no driver is eligible (roster empty or practice requirement not met)")
-    if len(ok) > 50:
+    if len(ok) > 50 and not (s.team_cars or s.spectator_slots):   # (those two shrink the list: the slots are counted below)
         raise HTTPException(409, f"league {c.name!r}: {len(ok)} drivers; a server takes 50")
     cars = s.cars or sorted({e.model for e in s.entries})
     if not cars:
@@ -183,6 +183,9 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
         model = m.car if m.car in cars else cars[0]
         setup = m.fixed_setup or (c.car_setups or {}).get(model) or s.car_setups.get(model, "")
         entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if model == m.car else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
+    entries = endurance.share_cars(entries, s.team_cars, s.spectator_slots)
+    if len(entries) > 50:
+        raise HTTPException(409, f"league {c.name!r}: {len(entries)} slots; a server takes 50")
     from app.rulebook import effective
     snapshot = effective(c).model_copy(deep=True)
     if "cuts_rule" in ev.data:

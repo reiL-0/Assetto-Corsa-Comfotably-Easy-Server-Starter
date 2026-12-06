@@ -575,6 +575,19 @@ def result_path(server_id: int, filename: str) -> Path:
     return Path(settings.data_dir) / "instances" / str(server_id) / "results" / filename
 
 
+@steward.get("/{server_id}/endurance")
+def endurance_report(server_id: int, sess: SessionDep, final: bool = False) -> dict:
+    """Who drove each car and for how long this session, and the breaches of the time-at-the-wheel rules (`final=true`: the race is over, a driver short of min_drive_min counts).
+    A suggestion for the stewards: the penalties are theirs to apply."""
+    srv = _get(sess, server_id)
+    inst = supervisor.get(server_id)
+    if not inst or not inst.running or not inst.acsp:
+        raise HTTPException(409, "server not running")
+    from app import endurance
+    slots = {i: str(e.get("GUID")).split(";") for i, e in enumerate(srv.entry_list or ()) if ";" in str(e.get("GUID") or "")}
+    return {"rules": inst.acsp.endurance_rules, "cars": endurance.report(inst.acsp.board, inst.acsp.endurance_rules, time.time(), final, slots)}
+
+
 @router.get("/{server_id}/results")
 def list_results(server_id: int, sess: SessionDep, details: bool = False) -> list:
     """The file names (oldest first, as always) or, with ?details=1, [{filename, label, type, league, title, started_at}] newest first: what the selectors show."""

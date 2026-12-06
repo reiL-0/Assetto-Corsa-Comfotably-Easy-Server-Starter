@@ -8,6 +8,19 @@ Diseño debatido el 2026-12-06 (Gemini + Codex: `multi-agent-mcp/logs/debate-202
 - Tope por pit boxes: `content.pitboxes(track, layout)` lee `ui_track.json` (`pitboxes`), `list_tracks` lo ofrece como `pitboxes` y `check_pitboxes` rechaza guardar o arrancar con más slots. Una pista que no lo dice no tiene tope.
 - Falta: la vista en `/live` (web OPR WP) y el panel del manager (clases y BoP).
 
+## Fase 2 (hecha en esta rama)
+- **Coche compartido:** una entrada con `GUID=a;b` es UN coche. `LiveBoard.shared` (los `car_id` con `;`, `app/endurance.py`) hace que el tablero conserve vueltas y posición aunque cambie el piloto; sin eso el relevo salía como otra fila con 0 vueltas. Se carga al conectar el cliente ACSP y se refresca en cada `apply`.
+- **Equipos:** `SessionIn.team_cars` (evento de liga): los miembros del mismo `team` y modelo comparten coche. El nombre del equipo distingue los coches («Rojo #1», «Rojo #2»). Sin el interruptor, `team` sigue siendo una etiqueta.
+- **Espectadores:** `SessionIn.spectator_slots` = K slots con la MISMA lista de Steam IDs de los espectadores, en vez de un slot cada uno.
+- **Entrada tardía:** NO implementada a propósito. El mecanismo nativo es `pickup: false` (ya lo pone la liga); si cierra también a los relevos de un coche compartido es justo la prueba 1 de la Fase 0. Una regla `late_join_min` que expulse puede chocar con los relevos: se decide con esa prueba.
+
+## Fase 3 (hecha en esta rama)
+- Cada `Driver` guarda sus `stints` (quién, desde cuándo, hasta cuándo). Los consecutivos del mismo piloto cuentan como una tirada (una reconexión tras un choque no es un relevo).
+- `SessionIn.endurance` = `{max_stint_min, min_drive_min, warn_before_min}` (0 = sin regla).
+- Aviso por chat al piloto `warn_before_min` antes de agotar la tirada y otro al agotarla; una vez por tirada (cada ~10 s mira `ACSPClient.sweep`).
+- `GET /servers/{id}/endurance[?final=true]`: tiradas, tiempo por piloto y faltas (`max_stint`; con `final`, también `min_drive`). Es una PROPUESTA para los comisarios: nada se sanciona solo. `min_pit_s` y mínimo de paradas NO están: dependen de saber cuándo está parado el coche (prueba 4 de la Fase 0).
+- Pendiente de hub/web: banner de pit (HLH-Banners), candado de boxes del espectador, panel de clases/BoP, estado del auto en el relevo, setup parcial.
+
 ## Fase 0 — pruebas en staging con 2 clientes (antes de fiarse de la Fase 2/3)
 1. **`GUID=a;b` en un `CAR_n`.** Decompilado: `Driver.GuidsList` se parte con `strings.Split`, el primero es `Driver.Guid` y un coche sin conexión se ofrece a cualquiera de la lista. Probar: reconexión, qué pasa con combustible y daños, y a quién atribuye el resultado.
 2. **Pool de espectadores:** K slots con la MISMA lista de GUID. Probar que dos entran a la vez y cada uno toma un slot, y que no roban el de un piloto.

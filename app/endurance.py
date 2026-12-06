@@ -1,0 +1,126 @@
+"""Endurance: cars shared by several drivers (a driver swap) and what the board records of them.
+
+A slot of the entry list whose GUID holds several Steam IDs («a;b», which acServer itself offers to any of them: `Driver.GuidsList`) is ONE car for all its drivers: the live board keeps
+its laps and its place whoever sits in it, and writes down each driver's stint (`Driver.stints`: who, from when to when). The board knows the shared slots from `LiveBoard.shared`."""
+from __future__ import annotations
+
+
+def shared_slots(entry_list: list[dict] | None) -> frozenset[int]:
+    """The car ids (indexes of the CAR_n sections) shared by several drivers: their GUID holds a ';'."""
+    return frozenset(i for i, e in enumerate(entry_list or ()) if ";" in str(e.get("GUID") or ""))
+
+
+def load(server_id: int) -> tuple[frozenset[int], dict | None]:
+    """(the shared cars, the endurance rules) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
+    from sqlmodel import Session
+
+    from app.db import engine
+    from app.models import Server
+    with Session(engine) as s:
+        srv = s.get(Server, server_id)
+        return (shared_slots(srv.entry_list), (srv.session or {}).get("endurance")) if srv else (frozenset(), None)
+
+
+def share_cars(entries: list, team_cars: bool, spectator_slots: int) -> list:
+    """The entry list of an endurance event from one entry per roster driver (`league.session_for`).
+
+    `team_cars`: the drivers of the same TEAM and car model are ONE car: its slot's GUID holds all their Steam IDs («a;b;c») and acServer offers the car to any of them.
+    The team's name is what tells the cars apart, so two cars of a team are two team names («Rojo #1», «Rojo #2»). A driver with no team keeps a car of his own.
+    `spectator_slots` > 0: the spectators (casters, director) do not take a slot each: that many slots, each with the SAME list of their Steam IDs, so a spectator takes
+    whichever is free and nobody outside the list can (they stay in the pits like any caster)."""
+    if not team_cars and not spectator_slots:
+        return entries   # (nothing asked: the list as it was)
+    racers = [e for e in entries if not e.spectator]
+    spectators = [e for e in entries if e.spectator]
+    out: list = []
+    if team_cars:
+        by_car: dict[tuple[str, str], int] = {}
+        for e in racers:
+            key = (e.team.strip().lower(), e.model)
+            if not key[0]:
+                out.append(e)
+            elif key in by_car:
+                mine = out[by_car[key]]
+                out[by_car[key]] = mine.model_copy(update={"guid": ";".join(dict.fromkeys(filter(None, f"{mine.guid};{e.guid}".split(";"))))})
+            else:
+                by_car[key] = len(out)
+                out.append(e)
+    else:
+        out = racers
+    if spectator_slots and spectators:
+        pool = ";".join(dict.fromkeys(g for e in spectators for g in e.guid.split(";") if g))
+        out += [spectators[0].model_copy(update={"guid": pool, "driver_name": "Spectator"}) for _ in range(min(spectator_slots, len(spectators)))]
+    else:
+        out += spectators
+    return out
+
+
+# --- stints: who drove how long, what the rules say about it, and the reminder to pit ---
+
+def _runs(stints: list[dict], now: float) -> list[dict]:
+    """The stints of one car with the consecutive ones of the SAME driver joined (a driver who reconnects after a crash did not change: his run goes on).
+    [{guid, name, start, seconds, open}]; `seconds` counts the time connected (the car is his), `start` = when the run began, `open` = he is in the car now.
+    Read from a request thread while the ACSP thread writes: a copy of the list and ONE read of each `end`."""
+    runs: list[dict] = []
+    for st in list(stints):
+        end = st["end"]
+        sec = max(0.0, (end if end is not None else now) - st["start"])
+        if runs and runs[-1]["guid"] == st["guid"]:
+            runs[-1]["seconds"] += sec
+            runs[-1]["open"] = end is None
+        else:
+            runs.append({"guid": st["guid"], "name": st["name"], "start": st["start"], "seconds": sec, "open": end is None})
+    return runs
+
+
+def report(board, rules: dict | None, now: float, final: bool = False, slots: dict[int, list[str]] | None = None) -> list[dict]:
+    """One entry per car: its runs, the time each driver has driven and the rules' breaches. `final` (the race is over): a driver who drove less than `min_drive_min` is a breach too.
+    `slots` = {car_id: [the Steam IDs of the car's drivers]} (the entry list's shared cars): a driver who never sat in the car has driven 0, so he is short too.
+    A suggestion for the stewards, never a verdict: nothing here is applied by itself."""
+    max_s, min_s = (rules or {}).get("max_stint_min", 0) * 60, (rules or {}).get("min_drive_min", 0) * 60
+    out = []
+    for d in list(board.drivers):
+        runs = _runs(d.stints, now)
+        drive: dict[str, float] = {}
+        names: dict[str, str] = {}
+        for r in runs:
+            drive[r["guid"]] = drive.get(r["guid"], 0.0) + r["seconds"]
+            names[r["guid"]] = r["name"]
+        breaches = []
+        if max_s:
+            breaches += [{"kind": "max_stint", "guid": r["guid"], "name": r["name"], "seconds": round(r["seconds"]), "limit_s": max_s} for r in runs if r["seconds"] > max_s]
+        if min_s and final:
+            for g in dict.fromkeys([*drive, *(slots or {}).get(d.car_id, ())]):
+                if drive.get(g, 0.0) < min_s:
+                    breaches.append({"kind": "min_drive", "guid": g, "name": names.get(g, ""), "seconds": round(drive.get(g, 0.0)), "limit_s": min_s})
+        out.append({"car_id": d.car_id, "model": d.model, "laps": d.laps, "connected": d.connected, "current": d.guid if d.connected else "",
+                    "runs": [{**r, "seconds": round(r["seconds"])} for r in runs], "drive_s": {g: round(v) for g, v in drive.items()}, "breaches": breaches})
+    if min_s and final:   # a shared car nobody ever sat in: every one of its drivers is at 0
+        seen = {c["car_id"] for c in out}
+        out += [{"car_id": i, "model": "", "laps": 0, "connected": False, "current": "", "runs": [], "drive_s": {},
+                 "breaches": [{"kind": "min_drive", "guid": g, "name": "", "seconds": 0, "limit_s": min_s} for g in gs]} for i, gs in (slots or {}).items() if i not in seen]
+    return out
+
+
+def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, str]]:
+    """The (car_id, text) reminders due: `warn_before_min` before the driver's run reaches `max_stint_min`, and when it does. `sent` (the caller's) makes each one go once per run."""
+    if not rules or not rules.get("max_stint_min"):
+        return []
+    limit, before = rules["max_stint_min"] * 60, rules.get("warn_before_min", 5) * 60
+    out = []
+    for d in list(board.drivers):
+        if not d.connected:
+            continue
+        runs = _runs(d.stints, now)
+        if not runs or not runs[-1]["open"]:
+            continue
+        left = limit - runs[-1]["seconds"]
+        mins = max(1, round(left / 60))
+        for level, due, text in (("over", left <= 0, "STINT AGOTADO: entra a boxes y cede el coche / STINT OVER: pit and hand the car over"),
+                                 ("warn", left <= before, f"PIT en {mins} min: fin de tu stint / PIT in {mins} min: end of your stint")):
+            key = (d.car_id, d.guid, runs[-1]["start"], level)   # (the run's start tells one run from another, in this session and in the next)
+            if due and key not in sent:
+                sent.add(key)
+                out.append((d.car_id, text))
+                break   # (one reminder per look; «over» comes first when it is already past)
+    return out

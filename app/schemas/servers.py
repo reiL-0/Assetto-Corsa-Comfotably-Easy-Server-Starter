@@ -183,6 +183,14 @@ class ClassIn(BaseModel):
     restrictor: int = Field(default=0, ge=0, le=100)  # %, same rule
 
 
+class EnduranceIn(BaseModel):
+    """The rules of the time at the wheel in a race with driver swaps (app/endurance.py). 0 = no such rule."""
+
+    max_stint_min: int = Field(default=0, ge=0, le=720)    # most minutes a driver may stay in the car in one run
+    min_drive_min: int = Field(default=0, ge=0, le=720)    # fewest minutes each driver of a car must have driven by the end of the race
+    warn_before_min: int = Field(default=5, ge=1, le=60)   # the reminder to pit comes this long before the stint is over
+
+
 class SessionIn(BaseModel):
     """What the admin panel's "new session" form sends."""
 
@@ -209,6 +217,9 @@ class SessionIn(BaseModel):
     pace_kmh: int | None = Field(default=None, ge=30, le=250)   # the speed the pace car leads at when this session names him (the same range as a VSC: PACE_MIN..PACE_MAX of app/live/racecontrol.py); None = 120. The director's own choice in the live panel stands over it
     pace_source: Literal["off", "bot", "real"] = "real"   # who is the pace car: "real" = the driver of `pace_steam_id` (a person, as always), "bot" = the pace bot of this server (ops/pace_bot.py; its SteamID is the manager's `pace_bot_steam_id`), "off" = nobody (the cautions run without a pace car). An older session without it is "real"
     pace_steam_id: str | None = Field(default=None, pattern=r"^[0-9]{17}$")   # the pace car's driver (SteamID): named once when the server starts or the session is applied; the director can change it afterwards
+    endurance: EnduranceIn | None = None   # the time-at-the-wheel rules of a race with driver swaps
+    team_cars: bool = False   # endurance, a league event: the roster drivers of one TEAM and car model share ONE car (a slot with all their Steam IDs, app/endurance.py share_cars)
+    spectator_slots: int = Field(default=0, ge=0, le=20)   # endurance, a league event: the spectators (non_racing + in_pits) share this many slots instead of one each; 0 = one each
     classes: list[ClassIn] = Field(default_factory=list, max_length=6)   # multi-class race: model -> class, with the class's ballast / restrictor; the live board ranks each class apart (app/classes.py)
     ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot (open ones too) whose own ballast is 0: a driver's own value wins
     restrictor: int = Field(default=0, ge=0, le=100)   # % for every slot whose own restrictor is 0, same rule
