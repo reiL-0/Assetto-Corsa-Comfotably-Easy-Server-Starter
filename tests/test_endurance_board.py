@@ -174,3 +174,13 @@ def test_qa_a_shared_car_never_takes_the_driver_of_another_car():
     _closed(b, 0, 100)
     _conn(b, 1, "Ana", A, 150)                    # the same Steam ID turns up in the other shared car: car 1 takes it as its driver, car 0 and its laps stay
     assert sorted((d.car_id, d.name) for d in b.drivers) == [(0, "Ana"), (1, "Ana")]
+
+
+def test_the_public_board_says_who_has_driven_a_shared_car_and_for_how_long():
+    b = _swap_race()                                              # Ana 70 min, Beto since 4500
+    lb = endurance.annotate(b.leaderboard(now=5700), b.drivers, b.shared, 5700)
+    e = lb["ConnectedDrivers"][0]
+    assert e["Drivers"] == [{"name": "Ana", "seconds": 4200}, {"name": "Beto", "seconds": 1200}] and e["StintS"] == 1200
+    other = _race(set())                                          # a car that is not shared carries none of it
+    _conn(other, 0, "Ana", A, 0)
+    assert "Drivers" not in endurance.annotate(other.leaderboard(now=10), other.drivers, other.shared, 10)["ConnectedDrivers"][0]

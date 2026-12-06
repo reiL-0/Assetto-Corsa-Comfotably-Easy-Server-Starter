@@ -124,3 +124,23 @@ def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, 
                 out.append((d.car_id, text))
                 break   # (one reminder per look; «over» comes first when it is already past)
     return out
+
+
+def annotate(lb: dict, drivers: list, shared: frozenset[int], now: float) -> dict:
+    """The public side of the stints, for the live page: on each SHARED car, `Drivers` = [{name, seconds}] (everyone who has driven it, in order of first turn) and `StintS` = how long
+    the driver now in it has been at the wheel. Only names and times: the rules' breaches are the stewards' (`report`)."""
+    by_car = {d.car_id: d for d in list(drivers) if d.car_id in shared}
+    for key in ("ConnectedDrivers", "DisconnectedDrivers"):
+        for e in lb.get(key, ()):
+            d = by_car.get(e["CarInfo"].get("CarID"))
+            if not d:
+                continue
+            runs = _runs(d.stints, now)
+            total: dict[str, dict] = {}
+            for r in runs:
+                t = total.setdefault(r["guid"], {"name": r["name"], "seconds": 0})
+                t["seconds"] += round(r["seconds"])
+            e["Drivers"] = list(total.values())
+            if runs and runs[-1]["open"]:
+                e["StintS"] = round(runs[-1]["seconds"])
+    return lb

@@ -7,12 +7,13 @@ validation work with no ACSM or stracker. All routes are public reads (the manag
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from app import csp, practicekeep, records, supervisor
+from app import csp, endurance, practicekeep, records, supervisor
 from app.live.board import LiveBoard
 from app.content import _read_json, _tracks_dir
 
@@ -27,7 +28,8 @@ def leaderboard(server_id: int) -> dict:
     if not inst or not inst.running:
         raise HTTPException(409, "server not running")  # 4xx, not 5xx: a stopped server is normal and must not count as a manager error; sites treat a failed fetch as "offline"
     if inst.acsp:
-        return _with_classes(server_id, inst.acsp.board.leaderboard())
+        board = inst.acsp.board
+        return _with_classes(server_id, endurance.annotate(board.leaderboard(), board.drivers, board.shared, time.time()))
     out = inst.logboard.board.leaderboard()   # no plugin socket (yet): the same table read from acServer's log
     info = _read_json(inst.cwd / "info.json")
     track, _, config = csp.clean_track(str(info.get("track", ""))).partition("-")
