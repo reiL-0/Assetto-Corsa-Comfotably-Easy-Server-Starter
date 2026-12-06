@@ -1040,6 +1040,10 @@ def _control(server_id: int, sess: SessionDep):
     return inst, rc
 
 
+def leader_laps_abs(board, pace_car) -> int:
+    return max((d.laps for d in board.drivers if d.connected and d.car_id != pace_car), default=0)   # (acServer's own lap count; a car that left keeps its laps on the board but is not the leader on track)
+
+
 def last_lap_bytes(session: dict, leader_laps: int, elapsed_ms: int, restore: dict | None = None) -> tuple[bytes, dict] | None:
     """The director's white flag is the last lap, in a laps race or a timed one: acServer is told (SET_SESSION_INFO) to end the race after the lap the leader is on. A laps race: the distance becomes
     the leader's laps + 1; a timed one: the time is cut to what has elapsed (the leader's next crossing is then the chequered). Returns (packet, what to put back); `restore` = the originals: the packet
@@ -1050,6 +1054,9 @@ def last_lap_bytes(session: dict, leader_laps: int, elapsed_ms: int, restore: di
     if restore is not None:
         laps, minutes = restore["laps"], restore["time_min"]
     elif laps:
+        if leader_laps <= 0:
+            log.error("white flag: invalid leader lap count %s", leader_laps)
+            return None
         if leader_laps + 1 >= laps:
             return None   # (already the last lap)
         laps = leader_laps + 1
@@ -1066,7 +1073,6 @@ def apply_last_lap(inst, rc, flag: str) -> None:
     ses = inst.acsp.session or {}
     if ses.get("session_type") != RACE_TYPE:
         return
-    leader = max(0, rc.leader_laps_seen - rc.lap_base)
     if rc.nascar:
         if flag == "white" and rc.last_lap_orig is None and rc.nascar.phase == "racing" and rc.nascar.laps + 1 < rc.nascar.total:
             total = rc.nascar.total
@@ -1079,11 +1085,16 @@ def apply_last_lap(inst, rc, flag: str) -> None:
             total, rc.last_lap_orig = rc.last_lap_orig["total"], None
             rc.nascar.set_total(total)
         return
+    leader = leader_laps_abs(inst.acsp.board, rc.pace_car)
     if flag == "white" and rc.last_lap_orig is None:
-        out = last_lap_bytes(ses, leader, inst.acsp.board.elapsed_ms())
+        elapsed_ms = inst.acsp.board.elapsed_ms()
+        out = last_lap_bytes(ses, leader, elapsed_ms)
         if out:
             rc.last_lap_orig = out[1]
             inst.acsp.send(out[0])
+            laps = out[1]["laps"]
+            rc.audit("last_lap_cut", laps_before=laps, laps_after=leader + 1 if laps else 0,
+                     minutes=out[1]["time_min"] if laps else max(1, elapsed_ms // 60000), leader_laps=leader, executed=True)
     elif flag in ("yellow", "green", "vsc", "fcy") and rc.last_lap_orig:
         out = last_lap_bytes(ses, leader, 0, restore=rc.last_lap_orig)
         rc.last_lap_orig = None
