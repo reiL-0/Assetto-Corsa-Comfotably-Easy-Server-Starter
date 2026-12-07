@@ -15,6 +15,11 @@ def shared_slots(entry_list: list[dict] | None) -> frozenset[int]:
     return frozenset(slot_guids(entry_list))
 
 
+def slot_teams(entry_list: list[dict] | None) -> dict[int, str]:
+    """{shared car id: its team} of the ones that have one: what the car is called, plus the initials of whoever drives (`HLHNAME`)."""
+    return {i: t for i in slot_guids(entry_list) if (t := str(entry_list[i].get("TEAM") or "").strip())}
+
+
 def hub_view(session: dict | None, shared: frozenset[int]) -> dict:
     """What the drivers' scripts need: the shared cars (they say who is driving and what the car has left) and, in an endurance with spectator slots, the cars that do not move."""
     session = active(session)
@@ -22,15 +27,15 @@ def hub_view(session: dict | None, shared: frozenset[int]) -> dict:
     return {k: v for k, v in (("shared", sorted(shared)), ("spectators", watch)) if v}   # (nothing on a server without them: its race state is what it was)
 
 
-def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None]:
-    """({shared car: its Steam IDs}, the endurance rules) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
+def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None, dict[int, str]]:
+    """({shared car: its Steam IDs}, the endurance rules, {shared car: its team}) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
     from sqlmodel import Session
 
     from app.db import engine
     from app.models import Server
     with Session(engine) as s:
         srv = s.get(Server, server_id)
-        return (slot_guids(srv.entry_list), active(srv.session).get("endurance")) if srv else ({}, None)
+        return (slot_guids(srv.entry_list), active(srv.session).get("endurance"), slot_teams(srv.entry_list)) if srv else ({}, None, {})
 
 
 def active(session: dict | None) -> dict:

@@ -191,3 +191,17 @@ def test_the_time_at_the_wheel_is_only_for_a_shared_car():
     rules, late = {"max_stint_min": 1, "warn_before_min": 1}, __import__("time").time() + 600
     assert [c for c, _t in endurance.remind(cl.board, rules, late, set())] == [0]
     assert {c["car_id"]: bool(c["breaches"]) for c in endurance.report(cl.board, rules, late)} == {0: True, 1: False}
+
+
+def test_a_team_car_is_told_the_name_the_others_must_read():
+    cl, sent = client_with_shared_car()
+    cl.slot_teams = {0: "Apex Racing Team"}
+    connect(cl)
+    who(cl, f"HLHWHO:{B}:Juan Arturo Pérez Rodríguez")
+    assert "$HLHNAME:Apex Racing Team JP".encode("utf-32-le") in sent[-1] and sent[-1][1] == 0
+    who(cl, f"HLHWHO:{C}:Carla")   # a refused claim is told no name
+    assert len(sent) == 2
+
+
+def test_a_letter_the_chat_cannot_carry_loses_its_accent():
+    assert acsp._latin("Škoda Łukasz Pérez") == "Skoda ukasz Pérez"

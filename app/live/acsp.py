@@ -14,6 +14,7 @@ import math
 import secrets
 import struct
 import time
+import unicodedata
 import urllib.request
 from collections import deque
 
@@ -288,6 +289,11 @@ def _cmd(packet_id: int, *parts: bytes) -> bytes:
     return bytes([packet_id]) + b"".join(parts)
 
 
+def _latin(text: str) -> str:
+    """The chat is Latin-1: a letter outside it loses its accent (Š -> S) instead of arriving as «?»."""
+    return "".join(c if ord(c) < 256 else unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode() for c in text)
+
+
 def encode_send_chat(car_id: int, message: str) -> bytes:
     return _cmd(SEND_CHAT, bytes([car_id]), _write_string(message))
 
@@ -331,6 +337,7 @@ def encode_realtime_pos_interval(interval_ms: int) -> bytes:
 
 
 STATE_WORD = "HLHSTATE:"   # a shared car's fuel and damage: «fuel:b0,b1,b2,b3:engine:km0,km1,km2,km3», both ways
+NAME_WORD = "HLHNAME:"   # endurance: what the others must read on a shared car («<team> <initials>»); the driver's script sets it (CSP physics.setDriverName)
 WHO_WORD, WHO_OK = "HLHWHO:", "HLHWHOOK:"   # endurance: who is at the wheel of a shared car (Hot Lap Hosting's own words, the same on every installation)
 CLAIM_PAUSE = 15.0   # s between two answers to the same car's OPRHELLO
 
@@ -395,6 +402,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.finish_flag_pending = False   # the winner was named under a caution: the chequered flag waits for the green
         self.board = LiveBoard()  # live timing table, read by app.live.acsm
         self.endurance_rules: dict | None = None   # Server.session["endurance"] (max_stint_min...): the reminders to pit and the report read it (app/endurance.py); replaced on apply
+        self.slot_teams: dict[int, str] = {}   # {shared car: its team}; replaced on apply
         self._stint_sent: set = set()   # the reminders already sent (each one goes once per driver's run)
         self.field = Field()  # where every car is along the track (laps + spline, unwrapped): the caution procedures read it, app/live/caution.py
         self.gearing = Gearing(server_id)   # each car's speed per 1000 rpm per gear against its model's (app/live/gearing.py): another gearing than the fixed setup's shows
@@ -827,6 +835,9 @@ class ACSPClient(asyncio.DatagramProtocol):
             if kept := self._car_state.get(car_id):
                 self.send(encode_send_chat(car_id, "\t\t\t\t$" + STATE_WORD + kept))
         self.send(encode_send_chat(car_id, "\t\t\t\t$" + WHO_OK + guid))
+        from app import endurance   # late, as in `start`
+        if (squad := self.slot_teams.get(car_id)) and (letters := endurance.initials(name)):
+            self.send(encode_send_chat(car_id, "\t\t\t\t$" + NAME_WORD + _latin(f"{squad[:40]} {letters}")))
 
     def _state(self, car_id: int, rest: str) -> None:
         """Endurance: what a shared car has left (the driver's script, every few seconds). Kept for whoever sits in it next. Only the connection that was already
@@ -974,7 +985,7 @@ async def connect(
     protocol = ACSPClient(server_id)
     protocol.car_slots = car_slots
     from app import endurance, practicekeep   # late: practicekeep imports the board, and the board is imported here
-    protocol.board.slot_guids, protocol.endurance_rules = endurance.load(server_id)
+    protocol.board.slot_guids, protocol.endurance_rules, protocol.slot_teams = endurance.load(server_id)
     protocol.board.shared = frozenset(protocol.board.slot_guids)   # the cars of a driver swap (a GUID «a;b»): one car for all its drivers; and the time-at-the-wheel rules
     if kept := practicekeep.load(server_id):
         practicekeep.seed(protocol.board, kept.drivers)
