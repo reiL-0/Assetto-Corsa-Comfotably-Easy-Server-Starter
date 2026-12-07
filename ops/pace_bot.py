@@ -347,6 +347,28 @@ def wanted(base: str, server: int) -> bool | str:
         return False
 
 
+def server_cars(lines: str, server: int) -> list[str]:
+    """The cars this server offers now (CARS of the cfg the manager wrote, beside --lines); [] when it cannot be read."""
+    try:
+        text = (Path(lines).parent / "instances" / str(server) / "cfg" / "server_cfg.ini").read_text(errors="replace")
+    except OSError:
+        return []
+    return next((ln[5:].strip().split(";") for ln in text.splitlines() if ln.startswith("CARS=")), []) if lines else []
+
+
+def join(args, asked: str):
+    """Into the server with the car asked for; with no slot for it, with any other car the server offers."""
+    first = asked or args.car
+    cars = list(dict.fromkeys([first, *(c for c in server_cars(args.lines, args.server) if c)]))
+    for car in cars:
+        try:
+            return fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=car, password=args.password,
+                                 tyre=args.tyre if car == args.car else "").connect()   # (--tyre is a compound of --car only)
+        except fc.Refused as e:
+            if str(e) != "no slots available" or car == cars[-1]:
+                raise
+
+
 def serve(args):
     delay = 2.0
     while True:
@@ -354,7 +376,7 @@ def serve(args):
             time.sleep(10)
             continue
         try:
-            d = fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=asked if isinstance(asked, str) else args.car, password=args.password, tyre=args.tyre).connect()
+            d = join(args, asked if isinstance(asked, str) else "")
             d.lights = True   # a pace car always has its headlights on (the others see it from far away)
             link = None
             try:
