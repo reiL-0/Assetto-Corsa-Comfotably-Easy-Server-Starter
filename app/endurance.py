@@ -5,20 +5,25 @@ its laps and its place whoever sits in it, and writes down each driver's stint (
 from __future__ import annotations
 
 
+def slot_guids(entry_list: list[dict] | None) -> dict[int, tuple[str, ...]]:
+    """{car id: the Steam IDs that may sit in it} of the SHARED cars (the slots whose GUID holds a ';'): the ones a driver's own script may claim (`HLHWHO`)."""
+    return {i: tuple(g for g in str(e.get("GUID") or "").split(";") if g) for i, e in enumerate(entry_list or ()) if ";" in str(e.get("GUID") or "")}
+
+
 def shared_slots(entry_list: list[dict] | None) -> frozenset[int]:
     """The car ids (indexes of the CAR_n sections) shared by several drivers: their GUID holds a ';'."""
-    return frozenset(i for i, e in enumerate(entry_list or ()) if ";" in str(e.get("GUID") or ""))
+    return frozenset(slot_guids(entry_list))
 
 
-def load(server_id: int) -> tuple[frozenset[int], dict | None]:
-    """(the shared cars, the endurance rules) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
+def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None]:
+    """({shared car: its Steam IDs}, the endurance rules) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
     from sqlmodel import Session
 
     from app.db import engine
     from app.models import Server
     with Session(engine) as s:
         srv = s.get(Server, server_id)
-        return (shared_slots(srv.entry_list), (srv.session or {}).get("endurance")) if srv else (frozenset(), None)
+        return (slot_guids(srv.entry_list), (srv.session or {}).get("endurance")) if srv else ({}, None)
 
 
 def share_cars(entries: list, team_cars: bool, spectator_slots: int) -> list:
@@ -59,7 +64,7 @@ def share_cars(entries: list, team_cars: bool, spectator_slots: int) -> list:
 
 def _runs(stints: list[dict], now: float) -> list[dict]:
     """The stints of one car with the consecutive ones of the SAME driver joined (a driver who reconnects after a crash did not change: his run goes on).
-    [{guid, name, start, seconds, open}]; `seconds` counts the time connected (the car is his), `start` = when the run began, `open` = he is in the car now.
+    [{guid, name, start, seconds, open, verified}]; `seconds` counts the time connected (the car is his), `start` = when the run began, `open` = he is in the car now.
     Read from a request thread while the ACSP thread writes: a copy of the list and ONE read of each `end`."""
     runs: list[dict] = []
     for st in list(stints):
@@ -68,8 +73,9 @@ def _runs(stints: list[dict], now: float) -> list[dict]:
         if runs and runs[-1]["guid"] == st["guid"]:
             runs[-1]["seconds"] += sec
             runs[-1]["open"] = end is None
+            runs[-1]["verified"] = runs[-1]["verified"] and st.get("verified", True)
         else:
-            runs.append({"guid": st["guid"], "name": st["name"], "start": st["start"], "seconds": sec, "open": end is None})
+            runs.append({"guid": st["guid"], "name": st["name"], "start": st["start"], "seconds": sec, "open": end is None, "verified": st.get("verified", True)})
     return runs
 
 
@@ -144,3 +150,18 @@ def annotate(lb: dict, drivers: list, shared: frozenset[int], now: float) -> dic
             if runs and runs[-1]["open"]:
                 e["StintS"] = round(runs[-1]["seconds"])
     return lb
+
+
+UNVERIFIED_S = 60.0   # s a shared car may have a driver nobody has identified before it is told the hub is missing
+
+
+def unverified(board, now: float, told: set) -> list[tuple[int, float]]:
+    """[(car_id, run start)] of the shared cars whose driver has been there UNVERIFIED for UNVERIFIED_S (his script never said HLHWHO: no CSP hub). Once per run (`told` is the caller's)."""
+    out = []
+    for d in list(board.drivers):
+        if d.connected and d.car_id in board.shared and not d.verified and d.stints and d.stints[-1]["end"] is None:
+            start = d.stints[-1]["start"]
+            if now - start >= UNVERIFIED_S and (d.car_id, start) not in told:
+                told.add((d.car_id, start))
+                out.append((d.car_id, start))
+    return out

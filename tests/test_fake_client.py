@@ -679,3 +679,13 @@ def test_what_the_other_clients_need_from_a_car_that_is_not_a_game(monkeypatch):
     assert d._wheel_bytes()[0] < 100, "reversing: the wheels spin the other way"
     seq, ts, x, y, z, rot = struct.unpack_from("<BI3ff", d.udp.sent[1], 1)
     assert rot == pytest.approx(-math.pi / 2), "rotation.x is minus the heading: the game turns the car about Y by -rotation.x"
+
+
+def test_the_chat_packet_carries_the_session_id_then_the_utf32_text(monkeypatch):
+    """Measured against the real acServer (tests/test_endurance_sim.py): [0x47][SessionID][len][UTF-32]; without the id it reads the length byte as the car."""
+    d = fc.FakeDriver("127.0.0.1", 1, guid=1, name="x")
+    d.session_id = 5
+    sent = []
+    monkeypatch.setattr(d, "_send_tcp", sent.append)
+    d.chat("hi")
+    assert sent == [bytes([0x47, 5, 2]) + "hi".encode("utf-32-le")]

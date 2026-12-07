@@ -43,6 +43,8 @@ class Driver:
     last_cuts: int = 0      # cuts of the last completed lap (the live page strikes it through)
     hits: int = 0           # contacts this session, with a car or the wall
     speed_kmh: float = 0.0  # now (last position packet)
+    acsp_guid: str = ""   # the Steam ID acServer reports for this car (on a shared car always the FIRST of its list); `guid` is who really sits in it once his script said so (`claim`)
+    verified: bool = True   # False on a shared car until the driver's own script says who he is
     stints: list[dict] = field(default_factory=list)   # who sat in this car and for how long this session: [{"guid", "name", "start", "end"}] (epoch s; end None = still there). Endurance reads it (app/endurance.py)
 
 
@@ -50,6 +52,7 @@ class LiveBoard:
     """Fed by `ACSPClient._apply`; read by `app.live.acsm` (ACSM-compatible JSON)."""
 
     def __init__(self) -> None:
+        self.slot_guids: dict[int, tuple[str, ...]] = {}   # {shared car id: the Steam IDs that may sit in it} (app/endurance.py)
         self.session: dict = {}  # last new_session / session_info event
         self.session_at = 0.0  # wall clock when it arrived: elapsed time keeps running from there
         self.keep_next = False  # the drivers of the kept practice (app/practicekeep.py) were seeded: the next practice session does not wipe them
@@ -166,12 +169,33 @@ class LiveBoard:
                 return
             d.stints[-1]["end"] = now   # (another driver took the car without a close: his stint ends where this one starts)
         if d.connected:
-            d.stints.append({"guid": d.guid, "name": d.name, "start": now, "end": None})
+            d.stints.append({"guid": d.guid, "name": d.name, "start": now, "end": None, "verified": d.verified})
 
     @staticmethod
     def _close_stint(d: Driver, now: float) -> None:
         if d.stints and d.stints[-1]["end"] is None:
             d.stints[-1]["end"] = now
+
+    def claim(self, car_id: int, guid: str, name: str, now: float) -> bool:
+        """The driver's own script says who is in this SHARED car (acServer only gives the first Steam ID of its list). True when it is accepted: the guid must be one of the car's list, and the
+        stint in progress must be the provisional one (unverified) or the same driver's. A different VERIFIED driver in the car is a conflict (two scripts claiming one car): refused."""
+        if car_id not in self.shared or guid not in self.slot_guids.get(car_id, ()):
+            return False
+        with self._inv_lock:
+            d = self._by_car(car_id)
+            if not d:
+                return False
+            if d.verified and d.guid != guid:
+                return False
+            open_st = d.stints[-1] if d.stints and d.stints[-1]["end"] is None else None
+            if open_st is not None:
+                open_st["guid"], open_st["verified"] = guid, True
+                if name:
+                    open_st["name"] = name
+            d.guid, d.verified = guid, True
+            if name:
+                d.name = name
+        return True
 
     def _by_car(self, car_id: int) -> Driver | None:
         """Newest driver that used this car slot (slots are reused by whoever joins next)."""
@@ -246,7 +270,7 @@ class LiveBoard:
             self.keep_next = False   # the first session event (new_session or the session_info that finds it) is the one the kept practice belongs to; a later one is another session
         elif t == "new_connection":
             here = self._by_car(e["car_id"])
-            same = bool(e.get("answer") and here and e["driver_guid"] and here.guid == e["driver_guid"])   # only acServer's ANSWER (car_info) about the same driver still in the slot: the manager asks every SWEEP_S
+            same = bool(e.get("answer") and here and e["driver_guid"] and e["driver_guid"] in (here.guid, here.acsp_guid))   # only acServer's ANSWER (car_info) about the same driver still in the slot: the manager asks every SWEEP_S
             shared = e["car_id"] in self.shared
             if not same:   # (it reset his sectors and his invalid lap every 10 s: no lap ever got its sectors, 2026-11-26; a real connection, even of the same driver, starts from nothing)
                 self._sector_track.pop(e["car_id"], None)
@@ -259,7 +283,12 @@ class LiveBoard:
             d = old or Driver(car_id=e["car_id"])
             with self._inv_lock:
                 d.car_id, d.connected = e["car_id"], True
+                if same and shared:   # a sweep's answer about the car we already know: acServer says the first Steam ID of the list, it must not wipe who the driver's script claimed
+                    d.model, d.skin = e["car_model"], e["car_skin"]
+                    self._open_stint(d, now)
+                    return
                 d.name, d.guid = e["driver_name"], e["driver_guid"]
+                d.acsp_guid, d.verified = e["driver_guid"], not shared   # (a shared car: unverified until his script says who he is)
                 d.model, d.skin = e["car_model"], e["car_skin"]
                 if not old:
                     self.drivers.append(d)

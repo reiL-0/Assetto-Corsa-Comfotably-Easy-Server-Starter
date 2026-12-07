@@ -1,0 +1,121 @@
+"""Who is at the wheel of a SHARED car: acServer says the first Steam ID of the car's list whoever sits in it (measured in tests/test_endurance_sim.py), so the driver's own script says it
+in the chat («HLHWHO:<steam id>:<name>»); the manager takes it only from the car it was stamped with and only for a Steam ID of that car's list."""
+import asyncio
+
+from app import endurance
+from app.config import settings
+from app.live import acsp
+
+A, B, C = "76561198000000011", "76561198000000012", "76561198000000013"
+
+
+def client_with_shared_car():
+    sent = []
+    cl = acsp.ACSPClient(9)
+    cl.send = sent.append
+    cl.board.slot_guids = {0: (A, B)}
+    cl.board.shared = frozenset({0})
+    return cl, sent
+
+
+def connect(cl, car_id=0, guid=A, name="Entry", answer=False):
+    ev = {"type": "new_connection", "car_id": car_id, "driver_guid": guid, "driver_name": name, "car_model": "m", "car_skin": ""}
+    if answer:
+        ev["answer"] = True
+    cl._apply(ev)
+    cl.cars[car_id] = ev
+
+
+def who(cl, text, car_id=0):
+    cl._who_last.clear()
+    cl.datagram_received(bytes([acsp.CHAT, car_id]) + acsp._write_string(text), ("127.0.0.1", 0))
+
+
+def stints(cl, car_id=0):
+    return [(s["guid"], s["name"], s["verified"], s["end"] is None) for d in cl.board.drivers if d.car_id == car_id for s in d.stints]
+
+
+def test_the_script_names_the_driver_and_a_sweep_does_not_undo_it():
+    cl, sent = client_with_shared_car()
+    connect(cl)   # acServer: the first Steam ID, the entry's name
+    assert stints(cl) == [(A, "Entry", False, True)], "provisional until his script speaks"
+    who(cl, f"HLHWHO:{B}:Beto")
+    assert stints(cl) == [(B, "Beto", True, True)], "the provisional stint becomes his, from the same start"
+    assert len(sent) == 1 and sent[0][0] == acsp.SEND_CHAT and sent[0][1] == 0 and f"HLHWHOOK:{B}".encode("utf-32-le") in sent[0]
+    cl._apply({"type": "car_info", "car_id": 0, "is_connected": True, "driver_guid": A, "driver_name": "Entry", "car_model": "m", "car_skin": ""})   # the 10 s sweep: acServer says the first one again
+    assert stints(cl) == [(B, "Beto", True, True)]
+    assert cl.cars[0]["driver_guid"] == B and cl.cars[0]["driver_name"] == "Beto"
+
+
+def test_a_swap_opens_a_new_provisional_stint_and_the_claim_confirms_it():
+    cl, _ = client_with_shared_car()
+    connect(cl); who(cl, f"HLHWHO:{A}:Ana")
+    cl._apply({"type": "connection_closed", "car_id": 0})
+    connect(cl)   # the second driver: acServer says A again
+    assert stints(cl) == [(A, "Ana", True, False), (A, "Entry", False, True)]
+    cl.datagram_received(bytes([acsp.CHAT, 0]) + acsp._write_string(f"HLHWHO:{B}:Beto"), ("127.0.0.1", 0))   # at once: the pause is per connection, not per car
+    assert stints(cl) == [(A, "Ana", True, False), (B, "Beto", True, True)]
+    rep = endurance.report(cl.board, None, 1e12)[0]
+    assert [(r["guid"], r["verified"]) for r in rep["runs"]] == [(A, True), (B, True)]
+
+
+def test_what_a_script_may_not_say():
+    cl, sent = client_with_shared_car()
+    connect(cl); who(cl, f"HLHWHO:{A}:Ana")
+    n = len(sent)
+    cl.datagram_received(bytes([acsp.CHAT, 0]) + acsp._write_string(f"HLHWHO:{A}:Ana"), ("127.0.0.1", 0))   # again at once: rate limit (the ACK is not repeated)
+    assert len(sent) == n
+    who(cl, f"HLHWHO:{B}:Beto")   # another script claiming a car that a verified driver holds
+    who(cl, f"HLHWHO:{C}:Carla")   # a Steam ID that is not of this car
+    who(cl, "HLHWHO:123:Short"); who(cl, "HLHWHO:7656119800000001x:Bad"); who(cl, "HLHWHO:")
+    connect(cl, car_id=1, guid=C, name="Own")
+    who(cl, f"HLHWHO:{A}:Ana", car_id=1)   # a car that is not shared
+    assert len(sent) == n and stints(cl) == [(A, "Ana", True, True)]
+    who(cl, f"HLHWHO:{A}:" + "x\"\\\x07" * 40)   # the name: printable, no quotes or backslashes, 32 characters
+    assert [d.name for d in cl.board.drivers if d.car_id == 0] == ["x" * 32]
+
+
+def test_the_overall_ceiling_of_whos():
+    cl, sent = client_with_shared_car()
+    connect(cl); cl._who_times = [__import__("time").monotonic()] * cl.WHO_MAX
+    who(cl, f"HLHWHO:{A}:Ana")
+    assert stints(cl) == [(A, "Entry", False, True)] and sent == []
+
+
+def test_the_automatic_token_goes_to_the_verified_driver_of_a_shared_car_only(monkeypatch):
+    posted, sent = [], []
+    monkeypatch.setattr(acsp, "_claim_post", lambda guid, code: posted.append(guid) or True)
+    monkeypatch.setattr(settings, "csp_claim_servers", "*"); monkeypatch.setattr(settings, "claim_secret", "s3cret")
+    cl, sent = client_with_shared_car()
+
+    def hello():
+        async def go():
+            cl._claim_last.clear()
+            cl.datagram_received(bytes([acsp.CHAT, 0]) + acsp._write_string("\t\t\t\t$OPRHELLO"), ("127.0.0.1", 0))
+            await asyncio.gather(*list(cl._claim_tasks))
+        asyncio.run(go())
+    connect(cl); hello()
+    assert posted == [], "nobody has said who he is: no token for the first Steam ID of the list"
+    who(cl, f"HLHWHO:{B}:Beto"); hello()
+    assert posted == [B]
+
+    async def swapped():   # the car changes hands while the website is answering
+        cl._claim_last.clear()
+        cl.datagram_received(bytes([acsp.CHAT, 0]) + acsp._write_string("\t\t\t\t$OPRHELLO"), ("127.0.0.1", 0))
+        cl._apply({"type": "connection_closed", "car_id": 0})
+        connect(cl); who(cl, f"HLHWHO:{B}:Beto")   # (the same Steam ID back in: still another connection)
+        await asyncio.gather(*list(cl._claim_tasks))
+    n = len(sent)
+    asyncio.run(swapped())
+    assert not any(f"OPRCLAIM".encode("utf-32-le") in p for p in sent[n:]), "a code made for one connection is not delivered to the next"
+
+
+def test_a_driver_nobody_identified_is_told_the_hub_is_missing_once():
+    cl, _ = client_with_shared_car()
+    connect(cl)
+    told = set()
+    assert endurance.unverified(cl.board, cl.board.drivers[0].stints[0]["start"] + 30, told) == []
+    got = endurance.unverified(cl.board, cl.board.drivers[0].stints[0]["start"] + 61, told)
+    assert [c for c, _ in got] == [0] and endurance.unverified(cl.board, 1e12, told) == []
+    who(cl, f"HLHWHO:{A}:Ana")
+    assert endurance.unverified(cl.board, 1e12, set()) == [], "a verified driver is never told"

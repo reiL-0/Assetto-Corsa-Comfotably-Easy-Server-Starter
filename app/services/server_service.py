@@ -384,7 +384,8 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
         inst.nascar_config = (s.session or {}).get("nascar")
         inst.cuts_off = tuple(body.cuts_off)
         if inst.acsp:
-            inst.acsp.board.shared = endurance.shared_slots(s.entry_list)   # (a swap car added or taken out by this set-up)
+            inst.acsp.board.slot_guids = endurance.slot_guids(s.entry_list)
+            inst.acsp.board.shared = frozenset(inst.acsp.board.slot_guids)   # (a swap car added or taken out by this set-up)
             inst.acsp.endurance_rules = (s.session or {}).get("endurance")
         if live_rc.rolling_mode(s.session) != old_rolling:   # (the same again must not undo the style the director chose since)
             live_rc.load_rolling(server_id, inst, s.session)

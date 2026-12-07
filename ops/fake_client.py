@@ -24,7 +24,7 @@ RACE, PRACTICE, QUALIFY, BOOK = 3, 1, 2, 0   # session Type values of the wire p
 
 # packet ids (the same in both directions where it says so)
 REQUEST_NEW_CONNECTION, NEW_CAR_CONNECTION, CAR_LIST_REQUEST, CAR_LIST = 0x3D, 0x3E, 0x3F, 0x40
-CLEAN_EXIT, CHECKSUM, POSITION_UPDATE, LAP_COMPLETED = 0x43, 0x44, 0x46, 0x49
+CLEAN_EXIT, CHECKSUM, POSITION_UPDATE, LAP_COMPLETED, CHAT = 0x43, 0x44, 0x46, 0x49, 0x47
 CURRENT_SESSION, RACE_OVER, CAR_DISCONNECTED, CAR_CONNECT = 0x4A, 0x4B, 0x4D, 0x4E
 SESSION_REQUEST, TYRE_COMPOUND, WELCOME = 0x4F, 0x50, 0x51
 PING, PONG = 0xF9, 0xF8   # the server's ping [F9][u32 its time][u16 last ping] and the game's answer [F8][the same u32][u32 ms of the game clock] (UDPSocket::receive of acs.exe)
@@ -306,6 +306,10 @@ class FakeDriver:
         body = (bytes([LAP_COMPLETED]) + struct.pack("<II", stamp, ms) + bytes([len(splits)])
                 + b"".join(struct.pack("<I", s) for s in splits) + bytes([cuts, self._lap_no & 0xFF]))
         self._send_tcp(body)
+
+    def chat(self, text: str):
+        """Say something in the chat (what the game sends: [0x47][its SessionID][UTF-32 string]; measured against the real acServer: without the id it reads the length byte as the car)."""
+        self._send_tcp(bytes([CHAT, self.session_id & 0xFF]) + _s32(text))
 
     def disconnect(self):
         self._stop.set()

@@ -57,17 +57,26 @@ def test_a_driver_swap_keeps_the_car_its_laps_and_writes_the_stints(tmp_path):
     async def run():
         client = await acsp_mod.connect(7801, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
         client.board.shared = frozenset({0})
+        client.board.slot_guids = {0: (str(A), str(B))}
         client.endurance_rules = {"max_stint_min": 2, "min_drive_min": 0, "warn_before_min": 1}
         try:
             c = await asyncio.to_thread(_spawn, rig, C, "Carla")           # a driver of a car of his own: nothing about him changes
             a = await asyncio.to_thread(_spawn, rig, A, "Ana")
             seen = {"a_slot": a.session_id, "c_slot": c.session_id}
+            a.chat(f"HLHWHO:{A}:Ana")        # what the hub of each client says when it loads (ac.getUserSteamID)
+            c.chat(f"HLHWHO:{C}:Carla")      # (Carla's car is not shared: ignored)
+            await asyncio.sleep(0.6)
+            seen["a_ack"] = any(isinstance(e[2], (bytes, bytearray)) and f"HLHWHOOK:{A}".encode("utf-32-le") in bytes(e[2]) for e in a.events)
+            seen["c_ack"] = any(isinstance(e[2], (bytes, bytearray)) and "HLHWHOOK".encode("utf-32-le") in bytes(e[2]) for e in c.events)
             for ms in (91000, 90000):
                 await asyncio.to_thread(_lap, a, ms)
             await asyncio.to_thread(a.disconnect)
             await _until(lambda: not client.board.drivers or all(not d.connected for d in client.board.drivers if d.car_id == 0))
             b = await asyncio.to_thread(_spawn, rig, B, "Beto")            # the second driver of the SAME entry
             seen["b_slot"] = b.session_id
+            b.chat(f"HLHWHO:{B}:Beto")
+            await asyncio.sleep(0.6)
+            seen["b_ack"] = any(isinstance(e[2], (bytes, bytearray)) and f"HLHWHOOK:{B}".encode("utf-32-le") in bytes(e[2]) for e in b.events)
             await asyncio.to_thread(_lap, b, 89000)
             await asyncio.sleep(1)
             return client, seen
@@ -80,11 +89,12 @@ def test_a_driver_swap_keeps_the_car_its_laps_and_writes_the_stints(tmp_path):
         assert seen["c_slot"] != 0
         rows = {d.car_id: d for d in client.board.drivers}
         assert rows[0].laps == 3, f"the swap kept the laps: {rows[0].laps}"
-        # What the REAL acServer tells the plugin (measured here, docs/endurance.md): for a shared car it reports the FIRST Steam ID of the entry and the entry's DRIVERNAME for everyone,
-        # so Beto's stint is written as Ana's. Who is really at the wheel needs another witness (the hub in the game). When that exists these two lines change.
-        assert [s["guid"] for s in rows[0].stints] == [str(A), str(A)], rows[0].stints
-        assert rows[1].stints[0]["guid"] == str(C)
+        # What the REAL acServer tells the plugin (measured here, docs/endurance.md): for a shared car the FIRST Steam ID of the entry and the entry's DRIVERNAME for everyone. The driver's own script
+        # (the hub) says who he is in the chat (HLHWHO:<steam id>:<name>), the manager checks it against the car's list and writes the stint with it.
+        assert seen["a_ack"] and seen["b_ack"] and not seen["c_ack"], seen
+        assert [(s["guid"], s["name"], s["verified"]) for s in rows[0].stints] == [(str(A), "Ana", True), (str(B), "Beto", True)], rows[0].stints
+        assert rows[1].stints[0]["guid"] == str(C) and rows[1].verified
         rep = {r["car_id"]: r for r in endurance.report(client.board, client.endurance_rules, time.time())}
-        assert len(rep[0]["runs"]) == 1, "(the two stints read as one run of the same driver)"
+        assert [r["name"] for r in rep[0]["runs"]] == ["Ana", "Beto"], "two drivers, two runs"
     finally:
         rig.close()

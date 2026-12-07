@@ -330,6 +330,7 @@ def encode_realtime_pos_interval(interval_ms: int) -> bytes:
     return _cmd(REALTIMEPOS_INTERVAL, struct.pack("<H", interval_ms))
 
 
+WHO_WORD, WHO_OK = "HLHWHO:", "HLHWHOOK:"   # endurance: who is at the wheel of a shared car (Hot Lap Hosting's own words, the same on every installation)
 CLAIM_PAUSE = 15.0   # s between two answers to the same car's OPRHELLO
 
 
@@ -408,6 +409,10 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._asked: dict[int, str] = {}   # car_id -> the GUID that sat in the slot when `sweep` asked about it (an empty answer only closes THAT driver)
         self._claim_last: dict[int, float] = {}  # car_id -> monotonic time of the last automatic-token request answered (see `_claim_issue`)
         self._claim_tasks: set[asyncio.Task] = set()
+        self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
+        self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
+        self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
+        self._who_missing: set = set()   # (car, stint start) already told that the hub is missing
         self._anticheat_snap = 0.0
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
@@ -596,6 +601,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             knockoutlive.on_end(self, event["filename"])
         elif t == "new_connection":
             from app import anticheat_action
+            self._gen[event["car_id"]] = self._gen.get(event["car_id"], 0) + 1
+            self._who_last.pop(event["car_id"], None)   # (the next driver's script speaks as soon as it loads: the pause is per connection)
             anticheat_action.reset_slot(self.server_id, event["car_id"])
             from app import knockoutlive   # (an entrant of Q1, or a late one: app/knockoutlive.py)
             knockoutlive.on_connection(self, str(event.get("driver_guid") or ""), str(event.get("driver_name") or ""))
@@ -620,6 +627,8 @@ class ACSPClient(asyncio.DatagramProtocol):
         elif t == "connection_closed":
             from app import anticheat_action
             anticheat_action.reset_slot(self.server_id, event["car_id"])
+            self._gen[event["car_id"]] = self._gen.get(event["car_id"], 0) + 1
+            self._who_last.pop(event["car_id"], None)   # (the next driver's script speaks as soon as it loads: the pause is per connection)
             self.cars.pop(event["car_id"], None)
             self.gearing.drop(event["car_id"]); self.shadow.drop(event["car_id"])
             self._anchor_pending.pop(event["car_id"], None)
@@ -633,6 +642,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             self._claim_probe_greet(event["car_id"])
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(settings.claim_word("HELLO")):
             self._claim_issue(event["car_id"])
+        elif t == "chat" and event["message"].lstrip("\t$ ").startswith(WHO_WORD):
+            self._who(event["car_id"], event["message"].lstrip("\t$ ")[len(WHO_WORD):])
         elif t == "chat" and event["message"].startswith(settings.claim_word("PROBE")) and self._claim_probe_on():
             log.info("claim probe: server %s saw chat from car %s (slot stamped by acServer): %r", self.server_id, event["car_id"], event["message"][:80])
             self._claim_probe_greet(event["car_id"])   # the script listens now: answer with a private code (the one sent at client_loaded arrives before the script runs)
@@ -640,9 +651,12 @@ class ACSPClient(asyncio.DatagramProtocol):
             # the answer to GET_CAR_INFO after re-attaching to a running server: someone who joined before us. Not a join (no metric).
             joined = {**event, "type": "new_connection", "answer": True}   # («answer»: not a real connection; the board keeps the state of the same driver still there)
             self.board.apply(joined)
+            here = self.board._by_car(event["car_id"])
+            if here and event["car_id"] in self.board.shared and here.acsp_guid == event["driver_guid"]:
+                joined = {**joined, "driver_guid": here.guid, "driver_name": here.name or joined.get("driver_name")}   # (a shared car: who his script said, not the first Steam ID of the list)
             self.cars[event["car_id"]] = joined
             from app import knockoutlive   # (the same as a connection: a manager that came back during Q1 learns who is there)
-            knockoutlive.on_connection(self, str(event["driver_guid"]), str(event.get("driver_name") or ""))
+            knockoutlive.on_connection(self, str(joined["driver_guid"]), str(joined.get("driver_name") or ""))
         elif t == "client_event":
             if event.get("event_type") in (COLLISION_WITH_CAR, COLLISION_WITH_ENV):
                 try:
@@ -740,21 +754,49 @@ class ACSPClient(asyncio.DatagramProtocol):
         if not server_listed(self.server_id, settings.csp_claim_servers) or not settings.claim_secret:
             return
         guid, now = (self.cars.get(car_id) or {}).get("driver_guid"), time.monotonic()
+        if car_id in self.board.shared:   # a shared car: the token goes to who his script said, never to the first Steam ID of the list (and to nobody before it said)
+            here = self.board._by_car(car_id)
+            guid = here.guid if here and here.verified else None
         if not guid or now - self._claim_last.get(car_id, float("-inf")) < CLAIM_PAUSE:
             return
         self._claim_last[car_id] = now
         code = secrets.token_urlsafe(12)
-        task = asyncio.ensure_future(self._claim_deliver(car_id, str(guid), code))
+        task = asyncio.ensure_future(self._claim_deliver(car_id, str(guid), code, self._gen.get(car_id, 0)))
         self._claim_tasks.add(task)
         task.add_done_callback(self._claim_tasks.discard)
 
-    async def _claim_deliver(self, car_id: int, guid: str, code: str) -> None:
+    async def _claim_deliver(self, car_id: int, guid: str, code: str, gen: int = 0) -> None:
         if not await asyncio.to_thread(_claim_post, guid, code):
             log.warning("claim: server %s: the website did not take the code for car %s", self.server_id, car_id)
             return
-        if str((self.cars.get(car_id) or {}).get("driver_guid")) != guid:
+        if self._gen.get(car_id, 0) != gen or str((self.cars.get(car_id) or {}).get("driver_guid")) != guid:   # (the car changed hands while the website answered: the code is for the one who asked)
             return
         self.send(encode_send_chat(car_id, "\t\t\t\t$" + settings.claim_word("CLAIM:") + code))
+
+    WHO_PAUSE, WHO_MAX, WHO_WINDOW = 2.0, 30, 10.0   # s between two HLHWHO of one car, and how many of all cars are taken in WHO_WINDOW s
+
+    def _who(self, car_id: int, rest: str) -> None:
+        """Endurance: on a SHARED car acServer says the first Steam ID of the list whoever is in it, so the driver's own script (the hub, `ac.getUserSteamID()`) says «HLHWHO:<steam id>:<name>» in the
+        chat. `car_id` is stamped by acServer, so a script can only speak for the car it is in; the board accepts it only if the Steam ID is one of that car's list (`LiveBoard.claim`): a teammate could
+        pretend to be another, nobody else. Rate limited per car and overall. Answered with a private «HLHWHOOK:<steam id>» (what makes the script stop asking)."""
+        now = time.monotonic()
+        if car_id not in self.board.shared or now - self._who_last.get(car_id, float("-inf")) < self.WHO_PAUSE:
+            return
+        self._who_times = [t for t in self._who_times if now - t < self.WHO_WINDOW]
+        if len(self._who_times) >= self.WHO_MAX:
+            return
+        guid, _, name = rest.partition(":")
+        if not (len(guid) == 17 and guid.isascii() and guid.isdigit()):
+            return
+        self._who_last[car_id] = now
+        self._who_times.append(now)
+        name = "".join(c for c in name if c.isprintable() and c not in '"\\')[:32].strip()
+        if not self.board.claim(car_id, guid, name, time.time()):
+            log.info("HLHWHO refused: server %s car %s says %s (not in the list or the car is held by another)", self.server_id, car_id, guid)
+            return
+        if car := self.cars.get(car_id):
+            car["driver_guid"], car["driver_name"] = guid, name or car.get("driver_name")
+        self.send(encode_send_chat(car_id, "\t\t\t\t$" + WHO_OK + guid))
 
     def _kick_qualy_banned(self, cars: list[dict]) -> None:
         """The league keeps some drivers from qualifying (app/league.py): they are kicked while the server is in qualifying and can come
@@ -847,6 +889,8 @@ class ACSPClient(asyncio.DatagramProtocol):
                 from app import endurance
                 for car_id, text in endurance.remind(self.board, self.endurance_rules, time.time(), self._stint_sent):
                     self.send(encode_send_chat(car_id, text))
+                for car_id, start in endurance.unverified(self.board, time.time(), self._who_missing):
+                    self.send(encode_send_chat(car_id, "Falta el hub CSP: no sabemos quién conduce este coche / The CSP hub is missing: we cannot tell who drives this car"))
             except Exception:
                 log.exception("endurance reminders")
             for car_id, car in list(self.cars.items()):
@@ -873,7 +917,8 @@ async def connect(
     protocol = ACSPClient(server_id)
     protocol.car_slots = car_slots
     from app import endurance, practicekeep   # late: practicekeep imports the board, and the board is imported here
-    protocol.board.shared, protocol.endurance_rules = endurance.load(server_id)   # the cars of a driver swap (a GUID «a;b»): one car for all its drivers; and the time-at-the-wheel rules
+    protocol.board.slot_guids, protocol.endurance_rules = endurance.load(server_id)
+    protocol.board.shared = frozenset(protocol.board.slot_guids)   # the cars of a driver swap (a GUID «a;b»): one car for all its drivers; and the time-at-the-wheel rules
     if kept := practicekeep.load(server_id):
         practicekeep.seed(protocol.board, kept.drivers)
     await loop.create_datagram_endpoint(
