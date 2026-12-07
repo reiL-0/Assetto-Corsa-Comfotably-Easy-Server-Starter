@@ -67,16 +67,22 @@ def pace_changed(new_id: str | None, new_kmh: int | None, old_id: str | None, ol
     back the pace car the director replaced in the live panel, and clearing the speed takes effect at the next start (nothing live to undo)."""
     return new_id != old_id or (new_kmh is not None and new_kmh != old_kmh)
 
-def book_pace_slot(entry_list: list[dict], model: str, guid: str) -> list[dict]:
-    """The entry list with one free slot of `model` booked for the pace bot (acServer gives a joining Steam ID its booked slot; without one, the first free: whatever car that is).
-    As it was when no car or no bot is named, when the bot is already in the list (booked by hand) or when that model has no free slot."""
-    if not model or not guid or any(guid in str(e.get("GUID") or "").split(";") for e in entry_list):
+def book_pace_slot(entry_list: list[dict], guid: str, model: str, cap: int) -> list[dict] | None:
+    """The entry list with a slot for the pace car's Steam ID (bot or driver): without one it cannot join a full or locked list. An EXTRA slot at the end, so no driver loses a place
+    (and no slot changes its index), of `model` when the session has it, else of its most common car; with no room (`cap`) a free slot, one of `model` first.
+    As it was when nobody is named or he is already in the list; None when there is neither room nor a free slot."""
+    if not guid or not entry_list or any(guid in str(e.get("GUID") or "").split(";") for e in entry_list):
         return entry_list
-    for i, e in enumerate(entry_list):
-        if e.get("MODEL") == model and not e.get("GUID"):
-            return [*entry_list[:i], {**e, "GUID": guid, "DRIVERNAME": "Pace Car"}, *entry_list[i + 1:]]
-    log.warning("pace bot: no free slot of %s to book; it takes whatever acServer gives it", model)
-    return entry_list
+    mine = {"GUID": guid, "DRIVERNAME": "Pace Car", "TEAM": "", "BALLAST": 0, "RESTRICTOR": 0}
+    if len(entry_list) < cap:
+        models = [e["MODEL"] for e in entry_list]
+        car = model if model in models else max(models, key=models.count)
+        return [*entry_list, {"MODEL": car, "SKIN": next(e.get("SKIN", "") for e in entry_list if e["MODEL"] == car), "SPECTATOR_MODE": 0, **mine}]
+    free = [i for i, e in enumerate(entry_list) if not e.get("GUID") and not e.get("TEAM")]
+    if not free:
+        return None
+    i = next((i for i in free if entry_list[i]["MODEL"] == model), free[-1])
+    return [*entry_list[:i], {**entry_list[i], **mine}, *entry_list[i + 1:]]
 
 
 def ports(base: int) -> dict[str, int]:
@@ -354,9 +360,7 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     old_est = timeline.race_est(s)
     est = old_est if body.race_est_min is None else body.race_est_min   # a client that does not know the field (a preset, an old event) must not wipe it
     new_sequence = [st.model_dump() for st in body.sequence] if body.sequence else None
-    if (s.session or {}).get("sequence") != new_sequence:   # (the same sequence applied again, with no restart, leaves a cycle that is being played alone)
-        from app import knockoutlive
-        knockoutlive.clear(server_id)   # another sequence: no knockout cycle carries over
+    new_cycle = (s.session or {}).get("sequence") != new_sequence
     if body.restart or _clock_key(cfg) != _clock_key(s.config) or est != old_est or (s.session or {}).get("sequence") != new_sequence:
         s.anchor_index = s.anchor_at = None   # a different session set-up (or a real restart, or a race that lasts otherwise): the clock starts over with the next start
     s.config = cfg
@@ -383,8 +387,19 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
              **({"FIXED_SETUP": f"{body.car_setups[car]}.ini"} if car in body.car_setups else {})}
             for car in plan
         ]
-    if body.pace_source == "bot" and body.pace_bot_car:
-        s.entry_list = book_pace_slot(s.entry_list, body.pace_bot_car, settings.pace_bot_steam_id)
+    cap = min(settings.max_slots, content.pitboxes(body.track, body.track_config) or settings.max_slots)
+    booked = book_pace_slot(s.entry_list, pace_guid_of(s.session) or "", body.pace_bot_car if body.pace_source == "bot" else "", cap)
+    if booked is None:
+        if not held:   # (a scheduled event loading itself must still start)
+            sess.rollback()
+            raise ServerError(400, f"no slot left for the pace car: all {cap} are taken. Free one entry or run without a pace car")
+        log.warning("pace car: no slot left on server %s; it starts without one booked", s.id)
+    else:
+        s.entry_list = booked
+        srv["MAX_CLIENTS"] = len(booked)
+    if new_cycle:   # (the same sequence applied again leaves a cycle that is being played alone; only here: a refused apply must not touch it)
+        from app import knockoutlive
+        knockoutlive.clear(s.id)   # another sequence: no knockout cycle carries over
     s.updated_at = datetime.now(UTC)
     sess.add(s)
     sess.commit()

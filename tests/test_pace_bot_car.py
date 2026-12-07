@@ -11,12 +11,16 @@ from app.services.server_service import book_pace_slot
 BOT, D = 76561198000000099, 76561198000000014
 
 
-def test_one_free_slot_of_that_model_is_booked_for_the_bot():
-    rows = [{"MODEL": "a"}, {"MODEL": "pace", "GUID": "1"}, {"MODEL": "pace", "DRIVERNAME": "", "GUID": ""}, {"MODEL": "pace"}]
-    out = book_pace_slot(rows, "pace", str(BOT))
-    assert [e.get("GUID") for e in out] == [None, "1", str(BOT), None] and out[2]["DRIVERNAME"] == "Pace Car"
-    assert book_pace_slot(rows, "", str(BOT)) == rows and book_pace_slot(rows, "pace", "") == rows
-    assert book_pace_slot([{"MODEL": "a", "GUID": str(BOT)}, {"MODEL": "pace"}], "pace", str(BOT))[0]["GUID"] == str(BOT), "already booked by hand: left as it is"
+def test_the_pace_car_gets_an_extra_slot_and_a_free_one_only_with_no_room():
+    rows = [{"MODEL": "a", "SKIN": "s1", "GUID": "1"}, {"MODEL": "pace", "SKIN": "s2"}, {"MODEL": "a", "SKIN": "s3"}]
+    out = book_pace_slot(rows, str(BOT), "pace", 4)
+    assert out[:3] == rows and (out[3]["MODEL"], out[3]["SKIN"], out[3]["GUID"]) == ("pace", "s2", str(BOT))
+    assert book_pace_slot(rows, str(BOT), "", 4)[3]["MODEL"] == "a", "no car chosen: the most common one"
+    assert [e.get("GUID") for e in book_pace_slot(rows, str(BOT), "pace", 3)] == ["1", str(BOT), None]
+    assert book_pace_slot([{"MODEL": "a", "GUID": "1"}, {"MODEL": "a", "TEAM": "x"}], str(BOT), "", 2) is None
+    assert book_pace_slot(rows, "", "pace", 4) == rows
+    shared = [{"MODEL": "a", "GUID": f"1;{BOT}"}]
+    assert book_pace_slot(shared, str(BOT), "", 4) == shared
 
 
 @pytest.mark.parametrize("pickup", [0, 1])
