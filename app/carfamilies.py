@@ -87,6 +87,7 @@ def resolve(body):
         "cars": list(dict.fromkeys(pick(c) for c in body.cars)),
         "car_counts": counts,
         "car_setups": {pick(c): s for c, s in body.car_setups.items()},
+        "pace_bot_car": pick(body.pace_bot_car) if body.pace_bot_car else "",
         "entries": [e.model_copy(update={"model": pick(e.model)}) for e in body.entries],
     })
 

@@ -67,6 +67,18 @@ def pace_changed(new_id: str | None, new_kmh: int | None, old_id: str | None, ol
     back the pace car the director replaced in the live panel, and clearing the speed takes effect at the next start (nothing live to undo)."""
     return new_id != old_id or (new_kmh is not None and new_kmh != old_kmh)
 
+def book_pace_slot(entry_list: list[dict], model: str, guid: str) -> list[dict]:
+    """The entry list with one free slot of `model` booked for the pace bot (acServer gives a joining Steam ID its booked slot; without one, the first free: whatever car that is).
+    As it was when no car or no bot is named, when the bot is already in the list (booked by hand) or when that model has no free slot."""
+    if not model or not guid or any(guid in str(e.get("GUID") or "").split(";") for e in entry_list):
+        return entry_list
+    for i, e in enumerate(entry_list):
+        if e.get("MODEL") == model and not e.get("GUID"):
+            return [*entry_list[:i], {**e, "GUID": guid, "DRIVERNAME": "Pace Car"}, *entry_list[i + 1:]]
+    log.warning("pace bot: no free slot of %s to book; it takes whatever acServer gives it", model)
+    return entry_list
+
+
 def ports(base: int) -> dict[str, int]:
     return ini_generator.ports(base, settings.port_range_start, settings.port_range_end)
 
@@ -370,6 +382,8 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
              **({"FIXED_SETUP": f"{body.car_setups[car]}.ini"} if car in body.car_setups else {})}
             for car in plan
         ]
+    if body.pace_source == "bot" and body.pace_bot_car:
+        s.entry_list = book_pace_slot(s.entry_list, body.pace_bot_car, settings.pace_bot_steam_id)
     s.updated_at = datetime.now(UTC)
     sess.add(s)
     sess.commit()

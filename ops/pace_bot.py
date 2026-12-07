@@ -335,13 +335,14 @@ def load_box(pits_dir: str, track: str, config: str, slot: int) -> tuple[float, 
     return float(x), float(z)
 
 
-def wanted(base: str, server: int) -> bool:
+def wanted(base: str, server: int) -> bool | str:
     """Does the session want the bot on this server? Only a clear yes; the website or the manager being out is a no (it does not join a server it cannot be told about). A server that is not
     running (hibernated: nobody but the bot for the idle time) is a no too: the bot stays out and never keeps it awake; it joins again once a driver has woken it."""
     try:
         with urllib.request.urlopen(f"{base.rstrip('/')}/api/csp/state?server={server}", timeout=3) as r:
             st = json.loads(r.read())
-            return st.get("pace_source", "bot") == "bot" and st.get("running", True) is not False
+            ok = st.get("pace_source", "bot") == "bot" and st.get("running", True) is not False
+            return (str(st.get("pace_bot_car") or "") or True) if ok else False   # (a string: the car the session chose, to ask the server for)
     except Exception:
         return False
 
@@ -349,11 +350,11 @@ def wanted(base: str, server: int) -> bool:
 def serve(args):
     delay = 2.0
     while True:
-        if not wanted(args.base, args.server):   # off or a real pace car: stays out, and looks again in a while
+        if not (asked := wanted(args.base, args.server)):   # off or a real pace car: stays out, and looks again in a while
             time.sleep(10)
             continue
         try:
-            d = fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=args.car, password=args.password, tyre=args.tyre).connect()
+            d = fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=asked if isinstance(asked, str) else args.car, password=args.password, tyre=args.tyre).connect()
             d.lights = True   # a pace car always has its headlights on (the others see it from far away)
             link = None
             try:

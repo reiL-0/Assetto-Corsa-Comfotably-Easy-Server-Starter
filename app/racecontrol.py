@@ -634,6 +634,8 @@ def race_state(server_id: int, sess: SessionDep) -> dict:
     hold = _pit_hold(server_id, inst)
     pace_source = (server.session or {}).get("pace_source") or "real"   # (the pace bot reads it to know whether it should be on the server at all)
     teams = endurance.hub_view(server.session, inst.acsp.board.shared if inst else frozenset())
+    if car := (server.session or {}).get("pace_bot_car"):
+        teams["pace_bot_car"] = car   # (ops/pace_bot.py asks acServer for it: with pickup mode the car asked for decides the slot)
     if rc:
         return {**rc.snapshot(), **teams, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst), "pace_source": pace_source}
     race = bool(inst) and _sanctioned(inst)   # (nothing has happened yet in this session, but the hub's counter already needs the rule: "CUTS 0/5")

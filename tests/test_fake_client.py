@@ -62,6 +62,13 @@ class Rig:
             cfg.write_text(re.sub(r"(?m)^(TIME=)\d+", r"\g<1>1", re.sub(r"(?m)^WAIT_TIME=\d+", "WAIT_TIME=5", re.sub(r"(?m)^RESULT_SCREEN_TIME=\d+", "RESULT_SCREEN_TIME=3", cfg.read_text()))))
             cfg.write_text(re.sub(r"(?m)^(UDP_PORT|TCP_PORT)=\d+", rf"\g<1>={GAME}", re.sub(r"(?m)^HTTP_PORT=\d+", f"HTTP_PORT={HTTP}", re.sub(r"(?m)^UDP_PLUGIN_LOCAL_PORT=\d+", f"UDP_PLUGIN_LOCAL_PORT={PLUGIN_SRV}",
                            re.sub(r"(?m)^UDP_PLUGIN_ADDRESS=.*", f"UDP_PLUGIN_ADDRESS=127.0.0.1:{PLUGIN_ME}", cfg.read_text())))))   # (this worker's ports)
+            self.restart()
+        except BaseException:
+            self.close()
+            raise
+
+    def restart(self):
+            """(Re)starts the server with the cfg as it is now."""
             self.srv = subprocess.Popen(["./acServer"], cwd=self.dir, stdout=self.log, stderr=subprocess.STDOUT)   # our child: /proc/pid/mem and ptrace work
             end = time.time() + 15
             while True:
@@ -73,9 +80,6 @@ class Rig:
                     assert time.time() < end, "the simulator's acServer never opened its port"
                     time.sleep(0.2)
             time.sleep(1)
-        except BaseException:
-            self.close()
-            raise
 
     def send(self, data: bytes):
         self.plugin.sendto(data, ("127.0.0.1", PLUGIN_SRV))

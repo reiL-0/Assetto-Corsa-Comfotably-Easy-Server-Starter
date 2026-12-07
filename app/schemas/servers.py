@@ -216,6 +216,7 @@ class SessionIn(BaseModel):
     car_counts: dict[str, Annotated[int, Field(strict=True, ge=0, le=MAX_SLOTS)]] | None = None   # open slots per model («5 of this, 2 of that»); then `cars` and `max_clients` follow from it. Ignored with `entries`
     pace_kmh: int | None = Field(default=None, ge=30, le=250)   # the speed the pace car leads at when this session names him (the same range as a VSC: PACE_MIN..PACE_MAX of app/live/racecontrol.py); None = 120. The director's own choice in the live panel stands over it
     pace_source: Literal["off", "bot", "real"] = "real"   # who is the pace car: "real" = the driver of `pace_steam_id` (a person, as always), "bot" = the pace bot of this server (ops/pace_bot.py; its SteamID is the manager's `pace_bot_steam_id`), "off" = nobody (the cautions run without a pace car). An older session without it is "real"
+    pace_bot_car: str = Field(default="", max_length=80)   # the car of the pace bot (one of `cars`): one free slot of it is booked for the bot. "" = whatever free slot acServer gives it
     pace_steam_id: str | None = Field(default=None, pattern=r"^[0-9]{17}$")   # the pace car's driver (SteamID): named once when the server starts or the session is applied; the director can change it afterwards
     endurance: EnduranceIn | None = None   # the time-at-the-wheel rules of a race with driver swaps
     team_cars: bool = False   # endurance, a league event: the roster drivers of one TEAM and car model share ONE car (a slot with all their Steam IDs, app/endurance.py share_cars)
