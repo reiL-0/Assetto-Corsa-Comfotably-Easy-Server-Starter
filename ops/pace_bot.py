@@ -202,6 +202,13 @@ class PaceBot:
                 self.path, self.s, self.top = "pit", 0.0, min(self.top, PIT_KMH)   # (it has braked before the entry: never above the pit lane speed inside)
         return lap
 
+    def pitch(self) -> float:
+        """The slope under the car in radians, + = uphill, from 2 m behind to 2 m ahead on its line."""
+        line = self.pit if self.path == "pit" else self.fast
+        (x0, y0, z0, _), (x1, y1, z1, _) = line.at(self.s - 2.0), line.at(self.s + 2.0)
+        run = math.hypot(x1 - x0, z1 - z0)
+        return math.atan2(y1 - y0, run) if run > 0.5 else 0.0
+
     def pose(self):
         line = self.pit if self.path == "pit" else self.fast
         x, y, z, yaw = line.at(self.s)
@@ -294,6 +301,7 @@ def drive(d, bot: PaceBot, link: Link):
         lap = bot.step(dt, mode, kmh)
         x, y, z, yaw, vel, norm = bot.pose()
         d.set_speed(bot.top)
+        d.pitch = bot.pitch()
         d.place(x, y, z, norm, yaw, vel)
         d.update()
         if lap:
