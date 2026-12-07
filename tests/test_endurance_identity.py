@@ -172,3 +172,14 @@ def test_a_shared_car_is_set_up_by_its_first_driver():
     assert [d["key"] for d in setupcheck.compare(ref, {"DAMP_BUMP_LF": 8}, False, None)["diffs"]] == ["DAMP_BUMP_LF"]
     setupcheck.forget_team(77)
     assert setupcheck.team_reference(77, 0, str(B), mine) is None
+
+
+def test_the_panel_says_what_a_teammate_may_change():
+    from app import setupcheck
+    from app.schemas.servers import SessionIn
+    setupcheck.forget_team(78)
+    mine = {"WING_1": 5, "DAMP_BUMP_LF": 3, "FRONT_BIAS": 60}
+    setupcheck.team_reference(78, 0, str(A), mine)
+    assert setupcheck.team_reference(78, 0, str(B), {}, ["dampers"]) == {"WING_1": 5}
+    assert setupcheck.team_reference(78, 0, str(B), {}, []) == {"WING_1": 5, "DAMP_BUMP_LF": 3}, "nothing ticked; the cockpit stays free"
+    assert set(SessionIn.model_fields["setup_free"].annotation.__args__[0].__args__[0].__args__) == set(setupcheck.TEAM_GROUPS)

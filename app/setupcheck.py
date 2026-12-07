@@ -22,8 +22,11 @@ LIVE_S = 60   # s a report counts (the trainer sends one every 30 s at least, an
 IGNORED = {"CAR", "__EXT_PATCH"}   # sections of a setup file that are not setup items
 # ponytail: a first guess at what a driver may change from the cockpit (brake bias, engine/ERS maps, fuel from the pit menu): shown, never an alert. Tune it with the first real reports.
 COCKPIT = re.compile(r"(FRONT_BIAS|BRAKE_POWER_MULT|ENGINE_LIMITER|FUEL|TURBO_\d+|ENGINE_BRAKE.*|MGU[HK]_.*|ERS_.*)")
-# ponytail: what a teammate may change on a shared car besides the cockpit items (the owner: wings and the like yes, suspension and dampers no). Tune with real reports.
-TEAM_FREE = re.compile(r"(WING_\d+|PRESSURE_[A-Z]{2}|TYRES|COMPOUND)")
+# ponytail: the setup items of each group of the panel's checkboxes, by the usual names of AC's setup.ini; a name in no group stays locked. Add names as real cars show them.
+TEAM_GROUPS = {"wings": r"WING_\d+", "pressures": r"PRESSURE_[A-Z]{2}", "tyres": r"TYRES|COMPOUND", "brakes": r"BRAKE_POWER_MULT|FRONT_BIAS", "diff": r"DIFF_.+",
+               "dampers": r"DAMP_.+", "springs": r"SPRING_RATE_.+|ROD_LENGTH_.+|PACKER_RANGE_.+|BUMP_?STOP.*", "geometry": r"CAMBER_.+|TOE_.+", "arbs": r"ARB_.+",
+               "gears": r"(INTERNAL_)?GEAR_.+|GEARSET|FINAL.*"}
+TEAM_DEFAULT = ("wings", "pressures", "tyres")
 SETUP_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\- ]{0,84}\.ini")   # FIXED_SETUP as the manager writes it (a name, never a path)
 
 _lock = threading.Lock()
@@ -116,16 +119,17 @@ def fixed_for(server_id: int, car_id: int) -> tuple[str | None, dict | None, str
 _team: dict[tuple[int, int], tuple[str, dict]] = {}   # (server, shared car) -> (its first driver of the session, the locked part of that driver's setup)
 
 
-def team_reference(server_id: int, car_id: int, guid: str, spinners: dict) -> dict | None:
-    """Endurance: on a SHARED car the first driver sets the car up and the others drive it as it is (but TEAM_FREE and the cockpit). None for that first driver (the
-    reference follows what they report); for another, the values to compare against. Memory of this process: a restarted manager takes the next report as the reference."""
-    locked = {k: v for k, v in spinners.items() if not TEAM_FREE.fullmatch(k) and not COCKPIT.fullmatch(k)}
+def team_reference(server_id: int, car_id: int, guid: str, spinners: dict, free: list[str] | None = None) -> dict | None:
+    """Endurance: on a SHARED car the first driver sets the car up and the others drive it as it is, but for the groups in `free` (the panel's choice; None = TEAM_DEFAULT)
+    and the cockpit items. None for that first driver (the reference follows what they report); for another, the values to compare against. Memory of this process:
+    a restarted manager takes the next report as the reference."""
     with _lock:
         first = _team.get((server_id, car_id))
         if first is None or first[0] == guid:
-            _team[(server_id, car_id)] = (guid, locked)
+            _team[(server_id, car_id)] = (guid, dict(spinners))
             return None
-    return first[1]
+    allowed = [re.compile(TEAM_GROUPS[g]) for g in (TEAM_DEFAULT if free is None else free) if g in TEAM_GROUPS]
+    return {k: v for k, v in first[1].items() if not COCKPIT.fullmatch(k) and not any(r.fullmatch(k) for r in allowed)}   # (filtered now: a change of the panel applies at once)
 
 
 def forget_team(server_id: int) -> None:

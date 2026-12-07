@@ -220,6 +220,7 @@ class SessionIn(BaseModel):
     endurance: EnduranceIn | None = None   # the time-at-the-wheel rules of a race with driver swaps
     team_cars: bool = False   # endurance, a league event: the roster drivers of one TEAM and car model share ONE car (a slot with all their Steam IDs, app/endurance.py share_cars)
     spectator_slots: int = Field(default=0, ge=0, le=20)   # endurance, a league event: the spectators (non_racing + in_pits) share this many slots instead of one each; 0 = one each
+    setup_free: list[Literal["wings", "pressures", "tyres", "brakes", "diff", "dampers", "springs", "geometry", "arbs", "gears"]] | None = Field(default=None, max_length=10)   # endurance: what a teammate may change of the first driver's setup; None = wings, pressures, tyres
     classes: list[ClassIn] = Field(default_factory=list, max_length=6)   # multi-class race: model -> class, with the class's ballast / restrictor; the live board ranks each class apart (app/classes.py)
     ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot (open ones too) whose own ballast is 0: a driver's own value wins
     restrictor: int = Field(default=0, ge=0, le=100)   # % for every slot whose own restrictor is 0, same rule
