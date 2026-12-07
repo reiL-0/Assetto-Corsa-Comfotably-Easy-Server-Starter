@@ -72,6 +72,7 @@ def store_path(track: str, config: str) -> Path | None:
 
 
 LINES = ("fast_lane.ai", "pit_lane.ai")   # what the pace bot drives on: the racing line and the pit lane axis
+ON_ROAD = ".road"   # beside a kept pair: its heights were put on the asphalt of its .kn5 (app/lineheight.py)
 MAX_LAYOUTS = 32   # layouts of one upload whose lines are kept (a real track has a handful)
 MAX_MODELS = 128   # different (.kn5, position) read for the pit boxes of one layout
 
@@ -96,9 +97,9 @@ def boxes_path(track: str, config: str) -> Path | None:
 
 
 def bot_ready(track: str, config: str = "") -> bool:
-    """Whether a session may name the pace bot: it needs the AI lines to drive AND the pit boxes to park."""
+    """Whether a session may name the pace bot: it needs the AI lines to drive, put on the road (else it flies or sinks; a track uploaded before that must be uploaded again) AND the pit boxes to park."""
     p = boxes_path(track, config or "")
-    return has_lines(track, config) and p.is_file()
+    return has_lines(track, config) and (lines_path(track, config or "") / ON_ROAD).is_file() and p.is_file()
 
 
 def boxes_of(track: Path) -> dict:

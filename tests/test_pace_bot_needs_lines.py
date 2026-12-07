@@ -39,6 +39,7 @@ def _keep_lines(track, config="", boxes=True):
     d.mkdir(parents=True, exist_ok=True)
     for f in pitentry.LINES:
         (d / f).write_bytes(b"x")
+    (d / pitentry.ON_ROAD).touch()
 
 
 def test_the_bot_is_refused_without_lines_and_allowed_with_them():
@@ -160,3 +161,11 @@ def test_apply_adds_the_pace_cars_slot_and_says_when_none_is_left(monkeypatch):
     r = api.post(f"{V}/servers/{sid}/apply", json=full)
     assert r.status_code == 400 and "pace car" in r.json()["detail"], r.text
     assert len(api.get(f"{V}/servers/{sid}").json()["entry_list"]) == 5, "a refused apply changes nothing"
+
+
+def test_lines_not_put_on_the_road_do_not_enable_the_bot():
+    sid = _setup()
+    _keep_lines("botspa")
+    (pitentry.lines_path("botspa", "") / pitentry.ON_ROAD).unlink()
+    r = api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "bot"})
+    assert r.status_code == 409 and "upload the track again" in r.json()["detail"], r.text

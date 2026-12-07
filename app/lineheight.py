@@ -24,6 +24,7 @@ log = logging.getLogger("acm.lineheight")
 
 RIDE = 0.29        # metres from the road to the point a car sends (measured on a good line; 0.27 - 0.30)
 NEAR = 3.0         # a surface further than this above or below the line is another road (a bridge, a tunnel)
+COVER = 0.9        # of the points of a line must have road under them, else the line is not touched and the bot is not offered
 CELL = 8.0
 MAX_CELLS = 400    # a triangle over more cells than this is no road
 TIMEOUT_S = 60
@@ -60,14 +61,17 @@ def _ground(tris):
     return at
 
 
-def raised(blob: bytes, ground, closed: bool) -> bytes:
-    """The .ai line (version 7, as pitentry.read_ai accepted it) with the height of every point put on the road. A point with no road under it moves as much as the nearest one that has it."""
+def raised(blob: bytes, ground, closed: bool) -> bytes | None:
+    """The .ai line (version 7, as pitentry.read_ai accepted it) with the height of every point put on the road. A point with no road under it moves as much as the nearest one that has it.
+    None when too few points have road under them (a model that is missing or is not this track's)."""
     out = bytearray(blob)
     n = struct.unpack_from("<2i", blob)[1]
     pts = [struct.unpack_from("<3f", blob, 16 + 20 * i) for i in range(n)]
     move = [None if (g := ground(*p)) is None else g + RIDE - p[1] for p in pts]
     hits = [i for i, m in enumerate(move) if m is not None]
-    for i, (_, y, _) in enumerate(pts) if hits else ():
+    if not hits or len(hits) < COVER * n:
+        return None
+    for i, (_, y, _) in enumerate(pts):
         m = move[i]
         if m is None:
             at = bisect.bisect_left(hits, i)   # (only the hit before and the one after can be the nearest; on a closed line they wrap round)
@@ -98,10 +102,13 @@ def work(track: Path, stage: Path) -> None:
                     tris.extend(read[key])
             ground = _ground(tris)
             new = [raised((d / f).read_bytes(), ground, closed=f == "fast_lane.ai") for f in pitentry.LINES]
+            if None in new:
+                raise ValueError("the road of the .kn5 is not under the lines")
             for f, blob in zip(pitentry.LINES, new):
                 (d / f".{f}").write_bytes(blob)
             for f in pitentry.LINES:   # (both written before either takes its place: a full disk or the time limit leaves the pair as it came)
                 os.replace(d / f".{f}", d / f)
+            (d / pitentry.ON_ROAD).touch()
         except Exception as e:   # noqa: BLE001 - an uploaded binary: this layout keeps its lines as they came
             print(f"{d.name}: {e}", file=sys.stderr)
 
