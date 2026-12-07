@@ -1,0 +1,120 @@
+"""Puts the pace bot's AI lines on the asphalt, when a track is uploaded (its .kn5 are still there).
+
+The game draws a remote car as far from the road as the height it is sent says (it casts a ray down from it), and the pace bot sends the height of the line. A line is not always at the height of
+the road it belongs to (fn_spa: its fast lane 0.33 m UNDER the asphalt, its pit lane 0.42 m over it), so every point gets `road + RIDE`, the road being the driveable meshes of the .kn5.
+`snap(track, stage)` runs `python -m app.lineheight` as a child with the memory / CPU / time limits of app/kn5map.py (the .kn5 is an uploaded binary): whatever goes wrong, the staged lines stay as they came.
+"""
+
+from __future__ import annotations
+
+import bisect
+import logging
+import math
+import os
+import struct
+import subprocess
+import sys
+from array import array
+from collections import defaultdict
+from pathlib import Path
+
+from app import kn5map, pitentry
+
+log = logging.getLogger("acm.lineheight")
+
+RIDE = 0.29        # metres from the road to the point a car sends (measured on a good line; 0.27 - 0.30)
+NEAR = 3.0         # a surface further than this above or below the line is another road (a bridge, a tunnel)
+CELL = 8.0
+MAX_CELLS = 400    # a triangle over more cells than this is no road
+TIMEOUT_S = 60
+
+
+def _ground(tris):
+    grid = defaultdict(list)
+    for t in range(0, len(tris), 9):
+        xs, zs = tris[t:t + 9:3], tris[t + 2:t + 9:3]
+        if not all(math.isfinite(v) and abs(v) < 1e6 for v in (*xs, *zs)):
+            continue
+        i0, i1, j0, j1 = int(min(xs) // CELL), int(max(xs) // CELL), int(min(zs) // CELL), int(max(zs) // CELL)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) <= MAX_CELLS:
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    grid[i, j].append(t)
+
+    def at(x, y, z):
+        best = None
+        for t in grid.get((int(x // CELL), int(z // CELL)), ()):
+            x1, y1, z1, x2, y2, z2, x3, y3, z3 = tris[t:t + 9]
+            d = (z2 - z3) * (x1 - x3) + (x3 - x2) * (z1 - z3)
+            if abs(d) < 1e-9:
+                continue
+            a = ((z2 - z3) * (x - x3) + (x3 - x2) * (z - z3)) / d
+            b = ((z3 - z1) * (x - x3) + (x1 - x3) * (z - z3)) / d
+            if min(a, b, 1 - a - b) < -1e-4:
+                continue
+            h = a * y1 + b * y2 + (1 - a - b) * y3
+            if abs(h - y) < NEAR and (best is None or abs(h - y) < abs(best - y)):
+                best = h
+        return best
+
+    return at
+
+
+def raised(blob: bytes, ground, closed: bool) -> bytes:
+    """The .ai line (version 7, as pitentry.read_ai accepted it) with the height of every point put on the road. A point with no road under it moves as much as the nearest one that has it."""
+    out = bytearray(blob)
+    n = struct.unpack_from("<2i", blob)[1]
+    pts = [struct.unpack_from("<3f", blob, 16 + 20 * i) for i in range(n)]
+    move = [None if (g := ground(*p)) is None else g + RIDE - p[1] for p in pts]
+    hits = [i for i, m in enumerate(move) if m is not None]
+    for i, (_, y, _) in enumerate(pts) if hits else ():
+        m = move[i]
+        if m is None:
+            at = bisect.bisect_left(hits, i)   # (only the hit before and the one after can be the nearest; on a closed line they wrap round)
+            near = [hits[at - 1], hits[at % len(hits)]] if closed else hits[max(at - 1, 0):at + 1]
+            m = move[min(near, key=lambda k: min(abs(k - i), n - abs(k - i)) if closed else abs(k - i))]
+        struct.pack_into("<f", out, 20 + 20 * i, y + m)
+    return bytes(out)
+
+
+def work(track: Path, stage: Path) -> None:
+    """(in the child) every staged layout that has its pair of lines and a model that can be read."""
+    read: dict = {}
+    for d in sorted(stage.iterdir()):
+        if not all((d / f).is_file() for f in pitentry.LINES):
+            continue
+        layout = track if d.name == "-" else track / d.name
+        ini = track / ("models.ini" if d.name == "-" else f"models_{d.name}.ini")
+        try:
+            keys = kn5map.surface_keys(layout / "data" / "surfaces.ini")
+            mods = kn5map.models(ini) if ini.is_file() else [(f"{track.name}.kn5", (0.0, 0.0, 0.0))]
+            tris, budget = array("f"), [kn5map.MAX_TRIS]
+            for name, off in list(dict.fromkeys(mods))[:pitentry.MAX_MODELS]:
+                if keys and (track / name).is_file():
+                    key = (name, off, keys)
+                    if key not in read:
+                        read.clear()   # (one layout's worth at a time)
+                        read[key] = kn5map.read_triangles(track / name, keys, off, budget, heights=True)
+                    tris.extend(read[key])
+            ground = _ground(tris)
+            new = [raised((d / f).read_bytes(), ground, closed=f == "fast_lane.ai") for f in pitentry.LINES]
+            for f, blob in zip(pitentry.LINES, new):
+                (d / f".{f}").write_bytes(blob)
+            for f in pitentry.LINES:   # (both written before either takes its place: a full disk or the time limit leaves the pair as it came)
+                os.replace(d / f".{f}", d / f)
+        except Exception as e:   # noqa: BLE001 - an uploaded binary: this layout keeps its lines as they came
+            print(f"{d.name}: {e}", file=sys.stderr)
+
+
+def snap(track: Path, stage: Path) -> None:
+    try:
+        r = subprocess.run([sys.executable, "-m", "app.lineheight", str(track), str(stage)], capture_output=True, text=True, timeout=TIMEOUT_S,
+                           cwd=str(Path(__file__).resolve().parent.parent), preexec_fn=kn5map._limits)
+        if r.returncode or r.stderr.strip():
+            log.warning("pace lines of %s: not all put on the road: %s", track.name, r.stderr.strip()[-500:])
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("pace lines of %s left as they came: %s", track.name, e)
+
+
+if __name__ == "__main__":
+    work(Path(sys.argv[1]), Path(sys.argv[2]))

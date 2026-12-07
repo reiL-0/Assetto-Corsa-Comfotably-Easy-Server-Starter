@@ -81,6 +81,7 @@ class Refused(Exception):
 class FakeDriver:
     def __init__(self, host: str, port: int, *, guid: int, name: str, car: str = "bmw_m3_e30", password: str = "",
                  checksums=None, tyre: str = ""):
+        self.pitch = 0.0                      # radians, + = nose up (acs.exe sends asin of the forward vector's y)
         self.lights = False                   # headlights on (status bit 0x20, as the game sends it; AssettoServer calls it CarStatusFlags.LightsOn)
         self.tyre = tyre                      # short name of the tyre compound (tyres.ini SHORT_NAME): without it the others see the car with no wheels
         self.host, self.port, self.guid, self.name, self.car, self.password = host, port, guid, name, car, password
@@ -286,7 +287,7 @@ class FakeDriver:
         st |= 0x20 if self.lights else 0
         vx, vy, vz = self._vel if getattr(self, "_vel", None) else (0.0, 0.0, self._speed)
         pak = struct.pack("<BI3f3f3f4BBBHB I h B f", self._seq, int((time.monotonic() - self._t0) * 1000),
-                          x, y, z, -getattr(self, "_yaw", 0.0), 0.0, 0.0, vx, vy, vz,   # (the game turns the car about Y by -rotation.x: createFromEuler)
+                          x, y, z, -getattr(self, "_yaw", 0.0), self.pitch, 0.0, vx, vy, vz,   # (the game turns the car about Y by -rotation.x: createFromEuler)
                           *self._wheel_bytes(), 127, 127, 3000 if self._speed else 800, 2 if self._speed else 0,
                           st, 0, gas, self._norm)
         self.udp.send(bytes([POSITION_UPDATE]) + pak)

@@ -367,6 +367,8 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                     pitentry.write_all(top)   # (before the cut: `ai/` does not stay on the server, the pit entry worked out from it does: in the manager's data folder, never in the track)
                     stage = Path(tempfile.mkdtemp(dir=_scratch()))
                     pitentry.stage_lines(top, stage)
+                    from app import lineheight
+                    lineheight.snap(top, stage)   # (the heights of the road, while the .kn5 are there)
                     boxes = pitentry.boxes_of(top)   # (before the cut)
                     layouts = pitentry.report(top)   # (last: a failure here must not skip the entry or the lines)
                 except Exception:

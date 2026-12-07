@@ -99,8 +99,9 @@ def driveable(name: str, keys: tuple[str, ...]) -> bool:
     return bool(m) and any(m.group(1).upper().startswith(k) for k in keys)
 
 
-def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), budget: list | None = None, out: array | None = None, pits: dict | None = None) -> array:
+def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), budget: list | None = None, out: array | None = None, pits: dict | None = None, heights: bool = False) -> array:
     """x1, z1, x2, z2, x3, z3 of every triangle of the driveable meshes, in world metres, flat in an array('f') (appended to `out`). `budget` = [triangles still allowed].
+    With `heights`, x, y, z of each corner instead.
     `pits`, when given, gets {N: [x, y, z]} of the pit boxes: the dummies AC_PIT_N, where the game puts the car of each slot."""
     budget = budget if budget is not None else [MAX_TRIS]
     out = out if out is not None else array("f")
@@ -155,6 +156,8 @@ def read_triangles(path: Path, keys: tuple[str, ...], offset=(0.0, 0.0, 0.0), bu
                     xs = [struct.unpack_from("<3f", raw, i * 44) for i in range(nv)]
                     pts = [(x * world[0] + y * world[4] + z * world[8] + world[12] + offset[0],
                             x * world[2] + y * world[6] + z * world[10] + world[14] + offset[2]) for x, y, z in xs]
+                    if heights:
+                        pts = [(px, x * world[1] + y * world[5] + z * world[9] + world[13] + offset[1], pz) for (px, pz), (x, y, z) in zip(pts, xs)]
                 else:
                     r.skip(nv * 44)
                 ni = r.count(MAX_VERTS * 3, "index")
