@@ -4,7 +4,7 @@ import math
 
 from app.live import trackshape
 from app.live.field import Sample
-from app.live.racecontrol import BLUE_ROOM_S, RaceControl
+from app.live.racecontrol import RaceControl
 from app.rulebook import BlueRule, MandatoryPitRule
 
 GEO = {"length_m": 4000.0, "corners": [(0.10, 0.12), (0.14, 0.16), (0.18, 0.20), (0.60, 0.62)]}   # tight at the start, long straights after
@@ -18,7 +18,7 @@ def rc_with(**blue):
     rc = RaceControl.__new__(RaceControl)
     rule = {**BlueRule().model_dump(), **blue}
     rc.rules = {"blue": rule}
-    rc.blue_since, rc.blue_ignored, rc.blue_from, rc.blue_epoch, rc.blue_room_since, rc.blue_at, rc.blue_geo = {}, set(), {}, {}, {}, {}, GEO
+    rc.blue_since, rc.blue_ignored, rc.blue_from, rc.blue_epoch, rc.blue_room, rc.blue_at, rc.blue_geo = {}, set(), {}, {}, {}, {}, GEO
     rc.autoflags = type("A", (), {"blue": {(1, 2): 30.0}})()
     got = []
     rc._blue_offence = lambda a, b, r, now: got.append((a, b))
@@ -54,14 +54,25 @@ def test_laps_and_a_teleport_starts_the_count_again():
     assert got == [(1, 2)]
 
 
-def test_no_offence_until_there_is_room():
+def test_no_offence_until_a_whole_straight_has_gone_by():
     rc, got = rc_with(yield_s=5, room_m=300)
     run(rc, 0, 0.13)
     run(rc, 60, 0.17)           # between two tight corners (80 m): no room
+    run(rc, 61, 0.21)           # the long straight (0.20 to 0.60) begins
+    run(rc, 90, 0.59)           # still on it, however long it takes
     assert not got
-    run(rc, 61, 0.30)           # the long straight
+    run(rc, 91, 0.61)           # the corner at its end
+    assert got == [(1, 2)]
+
+
+def test_a_count_that_runs_out_far_into_a_straight_waits_for_the_next():
+    rc, got = rc_with(yield_s=5, room_m=300)
+    run(rc, 0, 0.30)
+    run(rc, 60, 0.50)           # over, but 1200 m into the straight
+    run(rc, 61, 0.61)
     assert not got
-    run(rc, 61 + BLUE_ROOM_S, 0.33)
+    run(rc, 62, 0.70)           # a whole one
+    run(rc, 63, 1.11)           # its corner
     assert got == [(1, 2)]
 
 

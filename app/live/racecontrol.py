@@ -135,7 +135,7 @@ FORMATION_LAPS = 0                # crossings after the first one at which the p
 GO_ARM_FROM, GO_ARM_TO = 0.25, 0.75   # of a lap: after "one to go" the car that takes the restart has to be seen in this stretch before its next crossing can bring the green
 RACE_TYPE = 3                     # ACSP session_type of a race
 DT_STOP_KMH = 5.0                 # a car this slow in the pit lane has stopped: a stop (tyres, fuel, repairs) is not a drive-through
-BLUE_ROOM_S = 3.0   # s on a straight with room, after the count of a blue flag is over, before it is an offence
+BLUE_ROOM_LATE_M = 100   # m into a straight at which the car shown a blue flag still has «the whole straight» ahead (the count ran out as it came out of the corner)
 PIT_CLEAR = 6.0                  # s after a pit-lane report during which a standing car is not a stopped car on the track (two reports of the hub)
 STANDING = 5.0                   # km/h under which a car is standing (a spun or parked car is not a violator)
 
@@ -206,7 +206,7 @@ class RaceControl:
         self.blue_ignored: set[tuple[int, int]] = set()      # the pairs whose present blue already cost an offence: one per appearance
         self.blue_from: dict[tuple[int, int], float] = {}    # pair -> the progress of the car shown the flag when it appeared (corners / laps counters)
         self.blue_epoch: dict[tuple[int, int], tuple] = {}
-        self.blue_room_since: dict[tuple[int, int], float] = {}
+        self.blue_room: dict[tuple[int, int], bool | None] = {}
         self.blue_at: dict[int, float] = {}
         self.blue_geo: dict | None = None                    # the track's corners (app/live/trackshape.geometry), loaded by a request thread
         self.blue_geo_try = (None, 0.0)
@@ -1537,23 +1537,33 @@ class RaceControl:
                 return max(0, rule.get("yield_corners", 3) - done), "c"
         return max(0, rule["yield_s"] - (mono - self.blue_since.get(pair, mono))), "s"
 
-    def _blue_room(self, pair: tuple, rule: dict, mono: float) -> bool:
-        """The count is over: is there room to give way? With `room_m` and a known track the car shown the flag must have been on a long enough straight for BLUE_ROOM_S."""
+    def _blue_room(self, pair: tuple, rule: dict) -> bool:
+        """The count is over: has the car had room to give way and not used it? With `room_m` and a known track it has a whole straight that long, up to the next corner: the
+        offence is when it leaves it with the flag still up. A count that runs out far into a straight leaves that one alone."""
         room = rule.get("room_m", 0)
         if not room or not self.blue_geo:
             return True
         at = self.blue_at.get(pair[0])
-        if at is None or not any((at - a) % 1.0 <= (b - a) % 1.0 for a, b in trackshape.straights(self.blue_geo, room)):
-            self.blue_room_since.pop(pair, None)
+        if at is None:
             return False
-        return mono - self.blue_room_since.setdefault(pair, mono) >= BLUE_ROOM_S
+        into = [(at - a) % 1.0 for a, b in trackshape.straights(self.blue_geo, room) if (at - a) % 1.0 <= (b - a) % 1.0]
+        was = self.blue_room.get(pair)
+        if not into:
+            if was:
+                return True
+            self.blue_room[pair] = False   # (seen off a straight: the next one is whole)
+        elif was is False or (was is None and into[0] * self.blue_geo["length_m"] <= BLUE_ROOM_LATE_M):
+            self.blue_room[pair] = True
+        elif was is None:
+            self.blue_room[pair] = None
+        return False
 
     def _blue_judge(self, mono: float, now: float, live: bool, samples: dict | None = None) -> None:
         """The blue flag's countdown and offences: a pair that has had its blue for `yield_s` seconds without it going away commits ONE offence of the car in front (per appearance of the flag). Under the lock."""
         rule = self._blue_rule()
         pairs = set(self.autoflags.blue)
         for k in [k for k in self.blue_since if k not in pairs]:
-            del self.blue_since[k]; self.blue_ignored.discard(k); self.blue_from.pop(k, None); self.blue_room_since.pop(k, None)
+            del self.blue_since[k]; self.blue_ignored.discard(k); self.blue_from.pop(k, None); self.blue_room.pop(k, None)
         self.blue_at = {car: s.progress for car, s in (samples or {}).items()}
         for k in pairs:
             self.blue_since.setdefault(k, mono)
@@ -1562,12 +1572,13 @@ class RaceControl:
                 if self.blue_epoch.get(k) != (s.epoch, s.generation):   # (a teleport or another driver: the count of corners / laps starts again, never a false offence)
                     self.blue_epoch[k] = (s.epoch, s.generation)
                     self.blue_from[k] = s.progress
+                    self.blue_room.pop(k, None)
         for k in [k for k in self.blue_epoch if k not in pairs]:
             del self.blue_epoch[k]
         if not (live and rule["ladder"]):
             return
         for (a, b), since in list(self.blue_since.items()):
-            if (a, b) not in self.blue_ignored and self._blue_left((a, b), rule, mono)[0] <= 0 and self._blue_room((a, b), rule, mono):
+            if (a, b) not in self.blue_ignored and self._blue_left((a, b), rule, mono)[0] <= 0 and self._blue_room((a, b), rule):
                 self.blue_ignored.add((a, b))
                 self._blue_offence(a, b, rule, now)
 
