@@ -143,6 +143,8 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
 SAY = {   # the screen messages (the website translates them: OPR WP/banner_i18n.py; tests/test_notice_texts.py fails when one changes)
     "warn": "PIT en {mins} min: fin de tu relevo",
     "over": "RELEVO AGOTADO: entra a boxes y cede el coche",
+    "swaps": "RELEVOS {done} de {need}",
+    "swaps_due": "RELEVOS PENDIENTES: {left} · entra a boxes y cede el coche",
 }
 
 
@@ -166,6 +168,33 @@ def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, 
                 sent.add(key)
                 out.append((d.car_id, text))
                 break   # (one reminder per look; «over» comes first when it is already past)
+    return out
+
+
+def swaps_due(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, str]]:
+    """The (car_id, text) notices of `min_swaps` in a race: «n of m» when a driver known to be at the wheel takes a shared car, and «swaps pending» in the last part of the race (the last 20 % of
+    its laps; of a timed one 20 %, never more than 20 min) for a car still short. Each once per run."""
+    need, s = (rules or {}).get("min_swaps", 0), board.session or {}
+    if not need or s.get("session_type") != 3:
+        return []
+    laps, total = s.get("laps") or 0, (s.get("time_min") or 0) * 60
+    if laps:
+        late = max((d.laps for d in list(board.drivers)), default=0) >= laps * 0.8
+    else:
+        late = total > 0 and total - board.elapsed_ms(now) / 1000 <= min(1200, total * 0.2)
+    out = []
+    for d in list(board.drivers):
+        runs = _runs(d.stints, now)
+        if not d.connected or d.car_id not in board.shared or not runs or not runs[-1]["open"]:
+            continue
+        done, start = len(runs) - 1, runs[-1]["start"]
+        known = d.stints[-1].get("verified", True)   # (until then the car shows the first Steam ID of its list: a swap may be missing or made up)
+        for key, due, text in (("count", known, SAY["swaps"].format(done=done, need=need)),   # (verified = their script is up: it can draw the banner)
+                               ("due", late and done < need and (known or now - d.stints[-1]["start"] >= 60),   # (60 s without a script: it has none, the chat tells them)
+                                SAY["swaps_due"].format(left=need - done))):
+            if due and (d.car_id, start, key) not in sent:
+                sent.add((d.car_id, start, key))
+                out.append((d.car_id, text))
     return out
 
 

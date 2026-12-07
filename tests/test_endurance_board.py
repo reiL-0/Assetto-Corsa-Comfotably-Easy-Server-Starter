@@ -194,3 +194,27 @@ def test_a_car_short_of_driver_swaps_is_reported_only_at_the_end():
     assert endurance.report(b, {"min_swaps": 1}, 5700, final=True)[0]["breaches"] == []
     empty = endurance.report(_race({1}), rules, 100, final=True, slots={1: [A, B]})
     assert [x for c in empty for x in c["breaches"]] == [{"kind": "min_swaps", "swaps": 0, "limit": 2}]   # nobody ever sat in it: once, not twice
+
+
+def test_the_swap_banners_say_how_many_are_done_and_warn_when_the_race_ends():
+    b = _swap_race()                                                          # one swap so far
+    b.session = {**(b.session or {}), "session_type": 3, "laps": 100, "time_min": 0}
+    car = b.drivers[0]
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5700, set()) == []         # their script has not spoken yet: no banner to draw
+    car.stints[-1]["verified"] = True
+    sent: set = set()
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5700, sent) == [(0, "RELEVOS 1 de 3")]
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5710, sent) == []          # once per run
+    car.laps = 80
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5720, sent) == [(0, "RELEVOS PENDIENTES: 2 · entra a boxes y cede el coche")]
+    assert [t for _, t in endurance.swaps_due(b, {"min_swaps": 1}, 5730, set())] == ["RELEVOS 1 de 1"]   # complete: nothing pending
+    car.laps = 0
+    b.session.update(laps=0, time_min=360, elapsed_ms=(360 - 21) * 60_000); b.session_at = 5700
+    assert len(endurance.swaps_due(b, {"min_swaps": 3}, 5700, set())) == 1    # 21 min left: not yet
+    assert len(endurance.swaps_due(b, {"min_swaps": 3}, 5700 + 90, set())) == 2
+    car.laps = 80; b.session.update(laps=100)
+    car.stints[-1].update(verified=False, start=5700)
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5710, set()) == []         # who sits there is not known yet
+    assert len(endurance.swaps_due(b, {"min_swaps": 3}, 5770, set())) == 1     # no script after a minute: the pending notice goes anyway
+    b.session["session_type"] = 1
+    assert endurance.swaps_due(b, {"min_swaps": 3}, 5700, set()) == []         # practice

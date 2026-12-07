@@ -104,6 +104,8 @@
  "REINICIO: P",
  "REINICIO: bandera verde en la vuelta ",
  "RELEVO AGOTADO: entra a boxes y cede el coche",
+ "RELEVOS PENDIENTES: {left} · entra a boxes y cede el coche",
+ "RELEVOS {done} de {need}",
  "ROLLING START: una vuelta de formación detrás del pace car",
  "SALIDA DESDE BOXES: no estabas en tu cajón a tiempo",
  "SALIDA: no se espera más a los rezagados",

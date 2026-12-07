@@ -955,7 +955,8 @@ class ACSPClient(asyncio.DatagramProtocol):
                 log.exception("anti-cheat calibration sweep")
             try:
                 from app import endurance
-                for car_id, text in endurance.remind(self.board, self.endurance_rules, time.time(), self._stint_sent):
+                now = time.time()
+                for car_id, text in endurance.remind(self.board, self.endurance_rules, now, self._stint_sent) + endurance.swaps_due(self.board, self.endurance_rules, now, self._stint_sent):
                     self._pit_notice(car_id, text)
                 for car_id, start in endurance.unverified(self.board, time.time(), self._who_missing):
                     self.send(encode_send_chat(car_id, "Falta el hub CSP: no sabemos quién conduce este coche / The CSP hub is missing: we cannot tell who drives this car"))
