@@ -972,7 +972,7 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
     fixed_name, fixed, error = setupcheck.fixed_for(server_id, body.car_id)   # (disk, outside any lock)
     editable = body.editable
     if fixed is None and error is None and body.car_id in inst.acsp.board.shared and (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid") == body.guid:   # (endurance: the first driver's is the car's; asked again, the files took a while)
-        if fixed := setupcheck.team_reference(server_id, body.car_id, body.guid, body.spinners, (server.session or {}).get("setup_free")):
+        if fixed := setupcheck.team_reference(server_id, body.car_id, body.guid, body.spinners, endurance.active(server.session).get("setup_free")):
             fixed_name, editable = "relevo: setup del primer piloto", False   # (the menu is open here on purpose)
     verdict = setupcheck.compare(fixed, body.spinners, editable, error)
     shadow = body.shadow.model_dump(exclude_none=True) if body.shadow else {}

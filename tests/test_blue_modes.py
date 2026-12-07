@@ -96,3 +96,16 @@ def test_a_shared_car_adds_up_its_stops_and_a_short_stop_does_not_count():
         rc._mpit_visit(0, True, {"tyres": True})
         assert rc.mpit_stops.get("car:0", 0) == stops
     assert rc._mpit_marks()["made"] >= {"B"}
+
+
+def test_initials_of_a_driver():
+    from app.endurance import initials
+    for name, want in (("Juan Arturo Pérez Rodríguez", "JP"), ("Juan Pérez", "JP"), ("Juan Pérez Rodríguez", "JP"), ("Juan de la Cruz", "JC"), ("Pablo", "PA"), ("  ", "")):
+        assert initials(name) == want, name
+
+
+def test_the_switch_off_keeps_the_settings_and_applies_none():
+    from app import endurance
+    saved = {"endurance_off": True, "endurance": {"max_stint_min": 10}, "classes": [1], "spectator_slots": 1, "entries": [{"spectator": True}]}
+    assert endurance.active(saved) == {} and endurance.hub_view(saved, frozenset()) == {}
+    assert endurance.active({**saved, "endurance_off": False})["classes"] == [1]

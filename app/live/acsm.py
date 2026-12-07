@@ -46,7 +46,7 @@ def _with_classes(server_id: int, lb: dict) -> dict:
     from app.models import Server
     with Session(engine) as s:
         srv = s.get(Server, server_id)
-        classes.decorate(lb, (srv.session or {}).get("classes"), srv.entry_list) if srv else None
+        classes.decorate(lb, endurance.active(srv.session).get("classes"), srv.entry_list) if srv else None
     return lb
 
 

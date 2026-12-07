@@ -220,6 +220,7 @@ class SessionIn(BaseModel):
     pace_bot_car: str = Field(default="", max_length=80)   # the car of the pace bot (one of `cars`): one free slot of it is booked for the bot. "" = whatever free slot acServer gives it
     pace_steam_id: str | None = Field(default=None, pattern=r"^[0-9]{17}$")   # the pace car's driver (SteamID): named once when the server starts or the session is applied; the director can change it afterwards
     endurance: EnduranceIn | None = None   # the time-at-the-wheel rules of a race with driver swaps
+    endurance_off: bool = False   # the endurance settings are kept but not applied (the panel's switch)
     team_cars: bool = False   # endurance, a league event: the roster drivers of one TEAM and car model share ONE car (a slot with all their Steam IDs, app/endurance.py share_cars)
     spectator_slots: int = Field(default=0, ge=0, le=20)   # endurance, a league event: the spectators (non_racing + in_pits) share this many slots instead of one each; 0 = one each
     setup_free: list[Literal["wings", "pressures", "tyres", "brakes", "diff", "dampers", "springs", "geometry", "arbs", "gears"]] | None = Field(default=None, max_length=10)   # endurance: what a teammate may change of the first driver's setup; None = wings, pressures, tyres

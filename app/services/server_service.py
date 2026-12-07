@@ -366,11 +366,12 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
     s.session = {**body.model_dump(exclude={"admin_password", "restart"}), "race_est_min": est}
     s.session["rulebook_revision"] = (hashlib.sha256(body.rulebook_snapshot.model_dump_json().encode()).hexdigest()
                                       if body.rulebook_snapshot else None)
-    bop = {m: (c.ballast, c.restrictor) for c in body.classes for m in c.models}   # a class's balance of performance, by car model: below the slot's own value, above the session's general one
+    bop = {m: (c.ballast, c.restrictor) for c in ([] if body.endurance_off else body.classes) for m in c.models}   # a class's balance of performance, by car model: below the slot's own value, above the session's general one
     if body.entries:   # (SPECTATOR_MODE is always 0: acServer panics on 1, "Spectator mode not supported"; a caster is a normal slot that sits in the pits, `spectator` only drops his ballast/restrictor)
         s.entry_list = [
             {"MODEL": e.model, "SKIN": e.skin or _skin_for(skins, e.model, body.random_skins), "SPECTATOR_MODE": 0,
-             "DRIVERNAME": e.driver_name, "TEAM": e.team, "GUID": e.guid, "BALLAST": e.ballast or (0 if e.spectator else bop.get(e.model, (0, 0))[0] or body.ballast), "RESTRICTOR": e.restrictor or (0 if e.spectator else bop.get(e.model, (0, 0))[1] or body.restrictor),   # (the pace car / a spectator is not weighed down)
+             "DRIVERNAME": e.team if e.team and ";" in e.guid and not e.spectator else e.driver_name, "TEAM": e.team,   # (a shared car is the TEAM's: acServer shows this one name to everybody, whoever drives)
+             "GUID": e.guid, "BALLAST": e.ballast or (0 if e.spectator else bop.get(e.model, (0, 0))[0] or body.ballast), "RESTRICTOR": e.restrictor or (0 if e.spectator else bop.get(e.model, (0, 0))[1] or body.restrictor),   # (the pace car / a spectator is not weighed down)
             
              **({"FIXED_SETUP": f"{setup}.ini"} if (setup := e.fixed_setup or body.car_setups.get(e.model)) else {})}   # its own setup, else the one set for its car
             for e in body.entries
@@ -400,7 +401,7 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
         if inst.acsp:
             inst.acsp.board.slot_guids = endurance.slot_guids(s.entry_list)
             inst.acsp.board.shared = frozenset(inst.acsp.board.slot_guids)   # (a swap car added or taken out by this set-up)
-            inst.acsp.endurance_rules = (s.session or {}).get("endurance")
+            inst.acsp.endurance_rules = endurance.active(s.session).get("endurance")
         if live_rc.rolling_mode(s.session) != old_rolling:   # (the same again must not undo the style the director chose since)
             live_rc.load_rolling(server_id, inst, s.session)
         new_pace = pace_guid_of(s.session)

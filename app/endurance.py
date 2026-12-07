@@ -17,7 +17,7 @@ def shared_slots(entry_list: list[dict] | None) -> frozenset[int]:
 
 def hub_view(session: dict | None, shared: frozenset[int]) -> dict:
     """What the drivers' scripts need: the shared cars (they say who is driving and what the car has left) and, in an endurance with spectator slots, the cars that do not move."""
-    session = session or {}
+    session = active(session)
     watch = [i for i, e in enumerate(session.get("entries") or ()) if e.get("spectator")] if session.get("spectator_slots") else []
     return {k: v for k, v in (("shared", sorted(shared)), ("spectators", watch)) if v}   # (nothing on a server without them: its race state is what it was)
 
@@ -30,7 +30,22 @@ def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None]:
     from app.models import Server
     with Session(engine) as s:
         srv = s.get(Server, server_id)
-        return (slot_guids(srv.entry_list), (srv.session or {}).get("endurance")) if srv else ({}, None)
+        return (slot_guids(srv.entry_list), active(srv.session).get("endurance")) if srv else ({}, None)
+
+
+def active(session: dict | None) -> dict:
+    """The saved session as the endurance module reads it: nothing while the panel's switch is off."""
+    s = session or {}
+    return {} if s.get("endurance_off") else s
+
+
+def initials(name: str) -> str:
+    """Two letters of a driver for the name of a shared car: first name + first surname («Juan Arturo Pérez Rodríguez» -> JP, with three or more words the surname is the
+    one before last), and the first two letters of a single word («Pablo» -> PA). Particles (de, la, del…) are not names."""
+    words = [w for w in (name or "").split() if w[0].isalnum() and w.lower() not in ("de", "del", "la", "las", "los", "y", "da", "dos", "van", "von")]
+    if len(words) < 2:
+        return (words[0] if words else "")[:2].upper()
+    return (words[0][0] + words[-2 if len(words) > 2 else 1][0]).upper()
 
 
 def share_cars(entries: list, team_cars: bool, spectator_slots: int) -> list:
