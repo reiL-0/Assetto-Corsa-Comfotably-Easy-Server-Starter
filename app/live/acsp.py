@@ -330,6 +330,7 @@ def encode_realtime_pos_interval(interval_ms: int) -> bytes:
     return _cmd(REALTIMEPOS_INTERVAL, struct.pack("<H", interval_ms))
 
 
+STATE_WORD = "HLHSTATE:"   # a shared car's fuel and damage: «fuel:b0,b1,b2,b3:engine:km0,km1,km2,km3», both ways
 WHO_WORD, WHO_OK = "HLHWHO:", "HLHWHOOK:"   # endurance: who is at the wheel of a shared car (Hot Lap Hosting's own words, the same on every installation)
 CLAIM_PAUSE = 15.0   # s between two answers to the same car's OPRHELLO
 
@@ -412,6 +413,9 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
         self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
+        self._car_state: dict[int, str] = {}   # car_id -> what the last driver's script said of a shared car (endurance), validated
+        self._state_gen: dict[int, int] = {}   # car_id -> the connection (_gen) that already got it: only that one is listened to
+        self._state_last: dict[int, float] = {}
         self._who_missing: set = set()   # (car, stint start) already told that the hub is missing
         self._anticheat_snap = 0.0
 
@@ -480,6 +484,10 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self.session_types[event["session_index"]] = event["session_type"]
             if t == "new_session":
                 self.shadow.new_session()
+                self._car_state.clear()   # (a new session is a new car)
+                from app import setupcheck
+                setupcheck.forget_team(self.server_id)
+                self._state_gen.clear()
                 from app import anticheat_action
                 anticheat_action.new_session(self.server_id)
             from app import supervisor   # late: supervisor owns this client and the applied preset snapshot
@@ -642,6 +650,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             self._claim_probe_greet(event["car_id"])
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(settings.claim_word("HELLO")):
             self._claim_issue(event["car_id"])
+        elif t == "chat" and event["message"].lstrip("\t$ ").startswith(STATE_WORD):
+            self._state(event["car_id"], event["message"].lstrip("\t$ ")[len(STATE_WORD):])
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(WHO_WORD):
             self._who(event["car_id"], event["message"].lstrip("\t$ ")[len(WHO_WORD):])
         elif t == "chat" and event["message"].startswith(settings.claim_word("PROBE")) and self._claim_probe_on():
@@ -775,6 +785,15 @@ class ACSPClient(asyncio.DatagramProtocol):
 
     WHO_PAUSE, WHO_MAX, WHO_WINDOW = 2.0, 30, 10.0   # s between two HLHWHO of one car, and how many of all cars are taken in WHO_WINDOW s
 
+    def _pit_notice(self, car_id: int, text: str) -> None:
+        """An endurance pit reminder: the hub's banner of that car; also in the chat when its script never said who drives (no hub to draw it)."""
+        from app.live.racecontrol import state_of
+        if rc := state_of(self.server_id, True, self.session, create=True):
+            rc.notify(text, "info", to=car_id)
+        here = self.board._by_car(car_id)
+        if not rc or (here and not here.verified):
+            self.send(encode_send_chat(car_id, text))
+
     def _who(self, car_id: int, rest: str) -> None:
         """Endurance: on a SHARED car acServer says the first Steam ID of the list whoever is in it, so the driver's own script (the hub, `ac.getUserSteamID()`) says «HLHWHO:<steam id>:<name>» in the
         chat. `car_id` is stamped by acServer, so a script can only speak for the car it is in; the board accepts it only if the Steam ID is one of that car's list (`LiveBoard.claim`): a teammate could
@@ -796,7 +815,29 @@ class ACSPClient(asyncio.DatagramProtocol):
             return
         if car := self.cars.get(car_id):
             car["driver_guid"], car["driver_name"] = guid, name or car.get("driver_name")
+        gen = self._gen.get(car_id, 0)
+        if self._state_gen.get(car_id) != gen:   # (once per connection, and BEFORE the OK: the script reports only after the OK, so it cannot overwrite what is kept with a fresh car)
+            self._state_gen[car_id] = gen
+            if kept := self._car_state.get(car_id):
+                self.send(encode_send_chat(car_id, "\t\t\t\t$" + STATE_WORD + kept))
         self.send(encode_send_chat(car_id, "\t\t\t\t$" + WHO_OK + guid))
+
+    def _state(self, car_id: int, rest: str) -> None:
+        """Endurance: what a shared car has left (the driver's script, every few seconds). Kept for whoever sits in it next. Only the connection that was already
+        handed the kept one is heard; numbers outside what a car can have are refused whole."""
+        now = time.monotonic()
+        if car_id not in self.board.shared or self._state_gen.get(car_id) != self._gen.get(car_id, 0) or now - self._state_last.get(car_id, float("-inf")) < 2.0:
+            return
+        parts = rest.split(":")
+        try:
+            groups = [[float(x) for x in p.split(",")] for p in parts]
+        except ValueError:
+            return
+        limits = ((1, 0, 500), (4, 0, 1000), (1, -1000, 1000), (4, 0, 1_000_000))   # fuel l, body damage km/h, engine life, tyre virtual km
+        if len(groups) != 4 or any(len(g) != n or not all(lo <= v <= hi for v in g) for g, (n, lo, hi) in zip(groups, limits, strict=True)):
+            return
+        self._state_last[car_id] = now
+        self._car_state[car_id] = ":".join(",".join(f"{v:g}" for v in g) for g in groups)
 
     def _kick_qualy_banned(self, cars: list[dict]) -> None:
         """The league keeps some drivers from qualifying (app/league.py): they are kicked while the server is in qualifying and can come
@@ -888,7 +929,7 @@ class ACSPClient(asyncio.DatagramProtocol):
             try:
                 from app import endurance
                 for car_id, text in endurance.remind(self.board, self.endurance_rules, time.time(), self._stint_sent):
-                    self.send(encode_send_chat(car_id, text))
+                    self._pit_notice(car_id, text)
                 for car_id, start in endurance.unverified(self.board, time.time(), self._who_missing):
                     self.send(encode_send_chat(car_id, "Falta el hub CSP: no sabemos quién conduce este coche / The CSP hub is missing: we cannot tell who drives this car"))
             except Exception:

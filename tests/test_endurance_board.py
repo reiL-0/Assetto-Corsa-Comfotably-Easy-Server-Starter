@@ -134,7 +134,7 @@ def test_the_pit_reminder_comes_once_before_the_limit_and_once_when_it_is_over_a
     assert len(got) == 1 and got[0][0] == 0 and "PIT en" in got[0][1]
     assert endurance.remind(b, RULES, 3400, sent) == []                                  # the same warning does not repeat
     over = endurance.remind(b, RULES, 3700, sent)
-    assert len(over) == 1 and "STINT AGOTADO" in over[0][1]
+    assert len(over) == 1 and "RELEVO AGOTADO" in over[0][1]
     _closed(b, 0, 3800)
     _conn(b, 0, "Beto", B, 3900)
     assert endurance.remind(b, RULES, 3950, sent) == []                                  # Beto starts clean
@@ -160,7 +160,7 @@ def test_qa_a_driver_who_never_sat_in_the_car_is_short_and_a_late_look_says_stin
     b2 = _race({0})
     _conn(b2, 0, "Ana", A, 0)
     first = endurance.remind(b2, RULES, 3700, set())                                                     # the first look is already past the limit
-    assert len(first) == 1 and "STINT AGOTADO" in first[0][1]
+    assert len(first) == 1 and "RELEVO AGOTADO" in first[0][1]
     sent: set = set()
     endurance.remind(b2, RULES, 3350, sent)
     b2.apply({"type": "new_session", "session_type": 3, "name": "Race 2", "track": "spa", "track_config": ""}, now=4000)

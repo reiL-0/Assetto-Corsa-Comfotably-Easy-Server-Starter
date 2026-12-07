@@ -15,6 +15,13 @@ def shared_slots(entry_list: list[dict] | None) -> frozenset[int]:
     return frozenset(slot_guids(entry_list))
 
 
+def hub_view(session: dict | None, shared: frozenset[int]) -> dict:
+    """What the drivers' scripts need: the shared cars (they say who is driving and what the car has left) and, in an endurance with spectator slots, the cars that do not move."""
+    session = session or {}
+    watch = [i for i, e in enumerate(session.get("entries") or ()) if e.get("spectator")] if session.get("spectator_slots") else []
+    return {k: v for k, v in (("shared", sorted(shared)), ("spectators", watch)) if v}   # (nothing on a server without them: its race state is what it was)
+
+
 def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None]:
     """({shared car: its Steam IDs}, the endurance rules) of the server's saved set-up: read when its ACSP client is made; an apply refreshes both."""
     from sqlmodel import Session
@@ -108,6 +115,12 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
     return out
 
 
+SAY = {   # the screen messages (the website translates them: OPR WP/banner_i18n.py; tests/test_notice_texts.py fails when one changes)
+    "warn": "PIT en {mins} min: fin de tu relevo",
+    "over": "RELEVO AGOTADO: entra a boxes y cede el coche",
+}
+
+
 def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, str]]:
     """The (car_id, text) reminders due: `warn_before_min` before the driver's run reaches `max_stint_min`, and when it does. `sent` (the caller's) makes each one go once per run."""
     if not rules or not rules.get("max_stint_min"):
@@ -122,8 +135,7 @@ def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, 
             continue
         left = limit - runs[-1]["seconds"]
         mins = max(1, round(left / 60))
-        for level, due, text in (("over", left <= 0, "STINT AGOTADO: entra a boxes y cede el coche / STINT OVER: pit and hand the car over"),
-                                 ("warn", left <= before, f"PIT en {mins} min: fin de tu stint / PIT in {mins} min: end of your stint")):
+        for level, due, text in (("over", left <= 0, SAY["over"]), ("warn", left <= before, SAY["warn"].format(mins=mins))):
             key = (d.car_id, d.guid, runs[-1]["start"], level)   # (the run's start tells one run from another, in this session and in the next)
             if due and key not in sent:
                 sent.add(key)

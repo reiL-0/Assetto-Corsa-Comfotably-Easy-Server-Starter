@@ -47,3 +47,13 @@ Decidido: ACSP no dice quién conduce un coche compartido; el hub (`ac.getUserSt
 - **F3 estado del auto:** hub → sitio (`/api/csp/carstate`, token automático) → manager (`race-control/car-state`, como el `setup-report`); envoltorio `{server_id, slot, session_nonce, conn_gen, seq, ttl}`, valores acotados, se aplica una sola vez si no caduca. Campos físicos según F0.
 - **F4 setup parcial:** lectura `ac.getSetupSpinners()` al salir de boxes y comparación informativa con lista blanca frente al setup del primer piloto, en `/admin/setup`.
 - **Pruebas:** sim con piloto falso que manda chat (`FakeDriver.chat` por añadir): sweeps, reconexión, claims duplicados/concurrentes, reinicio, TTL, banners, espectador. Solo en juego: F0 y un relevo real.
+
+## Construido el 2026-12-06 (F1–F4, sin probar en juego)
+
+- **Quién conduce:** `HLHWHO:<steam id>:<nombre>` por chat; respuesta privada `HLHWHOOK:<id>`. Se repite cada 60 s. Un compañero del mismo coche podría hacerse pasar por otro; nadie de fuera.
+- **Banners:** `pit-soon` y `pit-now` (con chat de respaldo si no hay hub). Cupos de espectador: coche inmóvil (`physics.setCarNoInput`).
+- **Estado del auto:** `HLHSTATE:gasolina:daño×4:motor:km_virtuales×4`, por chat (no por HTTP como decía el plan: el chat ya dice de qué coche viene). Se entrega una vez por conexión; se olvida en cada sesión. Sin daño de suspensión (se lee 0–1 y se escribe en km/h: medir en juego).
+- **Setup:** sin setup fijo, la referencia es el del primer piloto; libres alerones, presiones, neumáticos y cabina. Solo informa (/admin/setup).
+- **Límites conocidos:** el estado y la referencia viven en memoria (un reinicio del manager los pierde); si el mensaje de entrega se perdiera no se reintenta.
+
+**F0, en juego con 2 clientes:** que los mensajes queden ocultos, que lleguen como del servidor, que gasolina/daño/motor/neumáticos se apliquen, y el candado del espectador.

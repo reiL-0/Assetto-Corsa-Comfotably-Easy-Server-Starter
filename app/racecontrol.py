@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
+from app import endurance
 from app import anticheat_action, metrics, setupcheck, supervisor
 from app.services import server_service
 from app.auth import CurrentUser, require, require_any
@@ -632,11 +633,12 @@ def race_state(server_id: int, sess: SessionDep) -> dict:
     server = _get(sess, server_id)
     hold = _pit_hold(server_id, inst)
     pace_source = (server.session or {}).get("pace_source") or "real"   # (the pace bot reads it to know whether it should be on the server at all)
+    teams = endurance.hub_view(server.session, inst.acsp.board.shared if inst else frozenset())
     if rc:
-        return {**rc.snapshot(), "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst), "pace_source": pace_source}
+        return {**rc.snapshot(), **teams, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": _grid_box(server_id, inst), "pit_start": _pit_start(server_id, inst), "pace_source": pace_source}
     race = bool(inst) and _sanctioned(inst)   # (nothing has happened yet in this session, but the hub's counter already needs the rule: "CUTS 0/5")
     rule = cut_rule_of(server_id) if race else None
-    return {"pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": None, "pit_start": None, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
+    return {**teams, "pace_source": pace_source, "nascar_armed": armed_view(inst, server), "pit_hold": hold, "grid_box": None, "pit_start": None, "start_hold": None, "cuts": {}, "cuts_rule": {k: rule[k] for k in ("cap", "max", "per", "step")} if rule else None, "drs": None, "pit_limit": None, "mandatory_pit": None, "obligations": [], "give_back_reviews": [], "rev": 0, "ts": 0, "running": bool(inst), "flag": "green", "red_ref": None, "pace_kmh": None, "penalties": [], "notices": [], "vsc_id": 0, "grace_left": 0,
                                      "tolerance_kmh": None, "vsc_penalty": None, "violations": [], "exempt": [], "nascar": None, "caution": None, "caution_eta": None, "proposal": None, "auto_yellow": True, "auto_pace": False, "zones": [], "sector_flags": [], "pacecar": None, "pace_steam_id": "", "nascar_next_delay_min": NEXT_SESSION_DELAY // 60}
 
 
@@ -949,7 +951,11 @@ def report_setup(server_id: int, body: SetupIn, sess: SessionDep) -> dict:
         raise HTTPException(409, "that car is not that driver")
     name = car.get("driver_name") or ""
     fixed_name, fixed, error = setupcheck.fixed_for(server_id, body.car_id)   # (disk, outside any lock)
-    verdict = setupcheck.compare(fixed, body.spinners, body.editable, error)
+    editable = body.editable
+    if fixed is None and error is None and body.car_id in inst.acsp.board.shared and (inst.acsp.cars.get(body.car_id) or {}).get("driver_guid") == body.guid:   # (endurance: the first driver's is the car's; asked again, the files took a while)
+        if fixed := setupcheck.team_reference(server_id, body.car_id, body.guid, body.spinners):
+            fixed_name, editable = "relevo: setup del primer piloto", False   # (the menu is open here on purpose)
+    verdict = setupcheck.compare(fixed, body.spinners, editable, error)
     shadow = body.shadow.model_dump(exclude_none=True) if body.shadow else {}
     observed = setupcheck.declared(server_id, body.car_id, shadow)   # (disk, outside any lock)
     try:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LIST = Path(__file__).with_name("notice_texts.json")
-FILES = ("app/racecontrol.py", "app/live/nascar.py", "app/live/incidents.py")
+FILES = ("app/racecontrol.py", "app/live/nascar.py", "app/live/incidents.py", "app/endurance.py")
 
 
 def _pieces(node):

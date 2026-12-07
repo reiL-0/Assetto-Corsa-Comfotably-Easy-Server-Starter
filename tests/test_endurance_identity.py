@@ -119,3 +119,56 @@ def test_a_driver_nobody_identified_is_told_the_hub_is_missing_once():
     assert [c for c, _ in got] == [0] and endurance.unverified(cl.board, 1e12, told) == []
     who(cl, f"HLHWHO:{A}:Ana")
     assert endurance.unverified(cl.board, 1e12, set()) == [], "a verified driver is never told"
+
+
+def test_the_pit_reminder_is_a_banner_of_that_car_and_chat_only_without_a_hub():
+    from app.live import racecontrol as rcl
+    cl, sent = client_with_shared_car()
+    cl.session = {"type": "new_session"}
+    cl.board.session = cl.session
+    connect(cl)
+    cl._pit_notice(0, endurance.SAY["over"])
+    rc = rcl.state_of(cl.server_id, True, cl.session)
+    assert [(n["text"], n["to"]) for n in rc.notices] == [(endurance.SAY["over"], 0)]
+    assert len(sent) == 1, "no HLHWHO heard: the chat too"
+    who(cl, f"HLHWHO:{A}:Ana"); n = len(sent)
+    cl._pit_notice(0, endurance.SAY["over"])
+    assert len(sent) == n, "the hub draws it"
+
+
+def test_the_car_state_goes_to_the_next_driver_once_and_only_from_who_was_handed_it():
+    cl, sent = client_with_shared_car()
+    good = "31.5:0,12,0,0:870:41,41,38,38"
+    connect(cl); who(cl, f"HLHWHO:{A}:Ana")
+    cl._state(0, good)
+    assert cl._car_state == {0: good}
+    for bad in ("999:0,0,0,0:1000:0,0,0,0", "nan:0,0,0,0:1:0,0,0,0", "1:0,0,0:1:0,0,0,0", "x", "1:0,0,0,0:1"):
+        cl._state_last.clear(); cl._state(0, bad)
+    assert cl._car_state == {0: good}
+    cl._apply({"type": "connection_closed", "car_id": 0, "driver_guid": str(A), "driver_name": "Ana", "car_model": "m", "car_skin": ""})
+    connect(cl)
+    cl._state_last.clear(); cl._state(0, "70:0,0,0,0:1000:0,0,0,0")
+    assert cl._car_state == {0: good}, "a driver not yet handed the car cannot overwrite it with his fresh one"
+    n = len(sent); who(cl, f"HLHWHO:{B}:Beto")
+    assert len(sent) == n + 2 and "HLHSTATE".encode("utf-32-le") in sent[n] and "HLHWHOOK".encode("utf-32-le") in sent[n + 1]
+    cl._who_last.clear(); n = len(sent); who(cl, f"HLHWHO:{B}:Beto")
+    assert len(sent) == n + 1, "handed once per connection"
+
+
+def test_what_the_hub_is_told_of_the_teams():
+    s = {"spectator_slots": 1, "entries": [{"spectator": False}, {"spectator": True}]}
+    assert endurance.hub_view(s, frozenset({0})) == {"shared": [0], "spectators": [1]}
+    assert endurance.hub_view({**s, "spectator_slots": 0}, frozenset()) == {}
+
+
+def test_a_shared_car_is_set_up_by_its_first_driver():
+    from app import setupcheck
+    setupcheck.forget_team(77)
+    mine = {"WING_1": 5, "DAMP_BUMP_LF": 3, "PRESSURE_LF": 24}
+    assert setupcheck.team_reference(77, 0, str(A), mine) is None
+    ref = setupcheck.team_reference(77, 0, str(B), {})
+    assert ref == {"DAMP_BUMP_LF": 3}
+    assert setupcheck.compare(ref, {"WING_1": 9, "DAMP_BUMP_LF": 3, "PRESSURE_LF": 26}, False, None)["status"] == "ok"
+    assert [d["key"] for d in setupcheck.compare(ref, {"DAMP_BUMP_LF": 8}, False, None)["diffs"]] == ["DAMP_BUMP_LF"]
+    setupcheck.forget_team(77)
+    assert setupcheck.team_reference(77, 0, str(B), mine) is None

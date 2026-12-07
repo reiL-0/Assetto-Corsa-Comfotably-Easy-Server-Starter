@@ -22,6 +22,8 @@ LIVE_S = 60   # s a report counts (the trainer sends one every 30 s at least, an
 IGNORED = {"CAR", "__EXT_PATCH"}   # sections of a setup file that are not setup items
 # ponytail: a first guess at what a driver may change from the cockpit (brake bias, engine/ERS maps, fuel from the pit menu): shown, never an alert. Tune it with the first real reports.
 COCKPIT = re.compile(r"(FRONT_BIAS|BRAKE_POWER_MULT|ENGINE_LIMITER|FUEL|TURBO_\d+|ENGINE_BRAKE.*|MGU[HK]_.*|ERS_.*)")
+# ponytail: what a teammate may change on a shared car besides the cockpit items (the owner: wings and the like yes, suspension and dampers no). Tune with real reports.
+TEAM_FREE = re.compile(r"(WING_\d+|PRESSURE_[A-Z]{2}|TYRES|COMPOUND)")
 SETUP_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\- ]{0,84}\.ini")   # FIXED_SETUP as the manager writes it (a name, never a path)
 
 _lock = threading.Lock()
@@ -109,6 +111,28 @@ def fixed_for(server_id: int, car_id: int) -> tuple[str | None, dict | None, str
     if not values:
         return name, None, "setup file missing or unreadable"
     return name, values, None
+
+
+_team: dict[tuple[int, int], tuple[str, dict]] = {}   # (server, shared car) -> (its first driver of the session, the locked part of that driver's setup)
+
+
+def team_reference(server_id: int, car_id: int, guid: str, spinners: dict) -> dict | None:
+    """Endurance: on a SHARED car the first driver sets the car up and the others drive it as it is (but TEAM_FREE and the cockpit). None for that first driver (the
+    reference follows what they report); for another, the values to compare against. Memory of this process: a restarted manager takes the next report as the reference."""
+    locked = {k: v for k, v in spinners.items() if not TEAM_FREE.fullmatch(k) and not COCKPIT.fullmatch(k)}
+    with _lock:
+        first = _team.get((server_id, car_id))
+        if first is None or first[0] == guid:
+            _team[(server_id, car_id)] = (guid, locked)
+            return None
+    return first[1]
+
+
+def forget_team(server_id: int) -> None:
+    """A new session: the cars are set up again."""
+    with _lock:
+        for k in [k for k in _team if k[0] == server_id]:
+            del _team[k]
 
 
 def compare(fixed: dict | None, reported: dict, editable: bool | None, error: str | None) -> dict:
