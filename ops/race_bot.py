@@ -119,6 +119,7 @@ def main():
     ap.add_argument("--content", default="")
     ap.add_argument("--bots", nargs="+", required=True, help="guid:name:pace_kmh")
     ap.add_argument("--car", default="bmw_m3_e30")
+    ap.add_argument("--password", default="")
     ap.add_argument("--pit-every", type=float, default=0.0)
     ap.add_argument("--stop", type=float, default=25.0)
     a = ap.parse_args()
@@ -127,7 +128,7 @@ def main():
     try:
         for spec in a.bots:
             guid, name, kmh = spec.split(":")
-            d = fc.FakeDriver(a.host, a.port, guid=int(guid), name=name, car=a.car).connect()
+            d = fc.FakeDriver(a.host, a.port, guid=int(guid), name=name, car=a.car, password=a.password).connect()
             drivers.append(d)   # (in the list at once: if the next one fails, `finally` closes this one)
             d.lights = True
             bot = pb.load_lines(a.content, d.track, d.track_config, a.lines)
