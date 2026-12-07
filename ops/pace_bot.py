@@ -33,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may speed up / slow down, and the speed it comes into the pits at
+BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
 BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
@@ -115,6 +116,7 @@ class PaceBot:
         self.entry = fast.nearest(pit.pts[0])   # where the pit lane leaves the fast line, and where it comes back
         self.exit = fast.nearest(pit.pts[-1])
         self.box = pit.total / 2
+        self.up, self.down = PC_UP, PC_DOWN   # km/h per second it may speed up / slow down (a race bot, ops/race_bot.py, drives harder than a pace car)
         self.reset()
 
     def use_box(self, x: float, z: float):
@@ -167,10 +169,14 @@ class PaceBot:
         if self.path == "pit":
             goal = min(kmh, PIT_KMH) if lead else PIT_KMH   # (the pit lane limit is respected both ways)
             if not lead and self.s < self.box:   # coming in: it brakes for its box instead of stopping dead from the pit speed
-                goal = min(goal, max(10.0, math.sqrt(2 * PC_DOWN / 3.6 * (self.box - self.s)) * 3.6))
+                goal = min(goal, max(STOP_KMH, math.sqrt(2 * PC_DOWN / 3.6 * (self.box - self.s)) * 3.6))
         else:
             goal = kmh if (lead or kmh > 0) else PIT_KMH   # (on the track and not leading: it keeps the pace it had, or goes in at the pit speed, as the hub does)
-        self.top = min(goal, self.top + PC_UP * dt) if self.top < goal else max(goal, self.top - PC_DOWN * dt)
+            if not lead:   # it turns into the pit lane: it brakes along a curve that reaches the pit speed AT the entry (a clamp there was a dead stop for the cars behind)
+                d = (self.entry - self.s) % self.fast.total
+                goal = min(goal, math.sqrt((PIT_KMH / 3.6) ** 2 + 2 * PC_DOWN / 3.6 * d) * 3.6,
+                           max(STOP_KMH, math.sqrt(2 * PC_DOWN / 3.6 * (d + self.box)) * 3.6))   # (and one that also stops it at its box: a short pit lane cannot do it from the pit speed)
+        self.top = min(goal, self.top + self.up * dt) if self.top < goal else max(goal, self.top - (self.down if lead else max(BRAKE_MAX, self.down)) * dt)
         move, prev = self.top / 3.6 * dt, self.s
         self.lap_s += dt
         self.s += move
@@ -185,7 +191,7 @@ class PaceBot:
                 self.top, self.parked = 0.0, True   # (where it is: a car that was asked to come in after its box stops there, it does not jump back)
         else:
             tot = self.fast.total
-            turns_in = not lead and (prev < self.entry <= self.s or (self.s >= tot and prev < self.entry + tot <= self.s))   # (also when the same step crosses the line)
+            turns_in = not lead and self.top <= PIT_KMH + 3.0 and (prev < self.entry <= self.s or (self.s >= tot and prev < self.entry + tot <= self.s))   # (also when the same step crosses the line; too fast for the pit lane: it goes round and comes in next lap, a clamp there is a dead stop)
             if self.s >= tot:   # crossed the line
                 self.s -= tot
                 if self.laps:   # (the first crossing closes the out lap from the pits: not a lap)
@@ -348,6 +354,7 @@ def serve(args):
             continue
         try:
             d = fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=args.car, password=args.password, tyre=args.tyre).connect()
+            d.lights = True   # a pace car always has its headlights on (the others see it from far away)
             link = None
             try:
                 bot = load_lines(args.content, d.track, d.track_config, args.lines, box_offset=args.box_offset)

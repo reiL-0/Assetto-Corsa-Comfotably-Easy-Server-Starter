@@ -408,3 +408,31 @@ def test_the_pit_boxes_come_out_of_the_kn5_with_the_matrices_of_their_parents(tm
     pits = {}
     kn5map.read_triangles(f, (), (0.0, 0.0, 10.0), pits=pits)
     assert pits == {2: [101.0, 2.0, 13.0]}
+
+
+def test_coming_in_it_never_slows_down_in_a_step_and_stops_without_a_jump(tmp_path):
+    """The hub's pace car went from the pace to the pit speed at the entry and from a crawl to 0 at its box in ONE step: a dead stop for the cars behind."""
+    bot = make(tmp_path)
+    run(bot, 60, "lead", 200)   # (up to 180 km/h at 5 km/h per second: far above the pit speed)
+    dt, prev, worst, last_moving = 1 / 18, bot.top, 0.0, None
+    for _ in range(int(180 / dt)):
+        bot.step(dt, "in", 200)
+        worst = max(worst, prev - bot.top)
+        if bot.top > 0:
+            last_moving = bot.top
+        prev = bot.top
+        if bot.parked:
+            break
+    assert bot.in_pit and bot.parked
+    assert worst <= pb.BRAKE_MAX * dt + 1e-9, f"slowed {worst * 18:.1f} km/h in one second"
+    assert last_moving <= 2.0, f"stopped from {last_moving:.1f} km/h at once"
+
+
+def test_the_pace_car_sends_its_headlights_on():
+    d = pb.fc.FakeDriver("127.0.0.1", 1, guid=1, name="PC")
+    assert d._pedals()[0] & 0x20 == 0
+    d.lights = True
+    sent = []
+    d.udp = type("U", (), {"send": lambda self, b: sent.append(b)})()
+    d.update()
+    assert struct.unpack_from("<I", sent[0], 1 + 1 + 4 + 36 + 4 + 2 + 2 + 1)[0] & 0x20, "status bit 0x20 = LightsOn"

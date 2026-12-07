@@ -1,0 +1,75 @@
+"""ops/race_bot.py: a bot that drives like a traffic bot (corners, queueing, pit stop) on the toy track of test_pace_bot."""
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+import test_pace_bot as t
+
+_spec = importlib.util.spec_from_file_location("race_bot", Path(__file__).resolve().parent.parent / "ops" / "race_bot.py")
+rb = importlib.util.module_from_spec(_spec)
+sys.modules["race_bot"] = rb
+_spec.loader.exec_module(rb)
+pb = rb.pb
+DT = 1 / 18
+
+
+def racer(tmp_path, pace=200.0, **kw):
+    bot = t.make(tmp_path)
+    r = rb.RaceBot(bot, pace, **kw)
+    return r
+
+
+def test_the_corner_limits_the_speed_and_it_brakes_before_it_not_in_it(tmp_path):
+    r = racer(tmp_path, 200.0)
+    cap = math.sqrt(rb.A_LAT * t.R) * 3.6   # a circle of radius R: the same corner all the way round
+    assert max(r.limit) <= cap + 3 and min(r.limit) > 100, (min(r.limit), max(r.limit), cap)   # (the toy circle's closing segment is a little tighter)
+    r.bot.path, r.bot.s, r.bot.parked = "fast", 10.0, False
+    worst = 0.0
+    for _ in range(int(90 / DT)):
+        prev = r.kmh
+        r.step(DT)
+        worst = max(worst, prev - r.kmh)
+    assert r.kmh <= cap + 1, "never faster than the corner allows"
+    assert worst <= rb.A_BRAKE * 3.6 * DT + 1e-6, "it never slows down by more than its braking"
+
+
+def test_a_fast_bot_queues_behind_a_slow_one_without_driving_through_it(tmp_path):
+    slow, fast = racer(tmp_path, 90.0), racer(tmp_path, 150.0)
+    for r, s in ((slow, 60.0), (fast, 10.0)):
+        r.bot.path, r.bot.s, r.bot.parked = "fast", s, False
+    field = [slow, fast]
+    tightest = 1e9
+    for _ in range(int(120 / DT)):
+        for r in field:
+            r.step(DT, field)
+        tightest = min(tightest, (slow.bot.s - fast.bot.s) % slow.bot.fast.total)
+    assert tightest > 4.0, f"it ran into the car in front ({tightest:.1f} m)"
+    assert abs(fast.kmh - slow.kmh) < 8, "it settles at the pace of the car in front"
+
+
+def test_a_pit_stop_comes_in_waits_in_its_box_and_goes_on_racing(tmp_path):
+    r = racer(tmp_path, 120.0, pit_every_s=30.0, stop_s=10.0)
+    r.bot.path, r.bot.s, r.bot.parked = "fast", 10.0, False
+    seen_parked, laps, parked_for = False, 0, 0.0
+    for _ in range(int(400 / DT)):
+        if r.step(DT):
+            laps += 1
+        if r.bot.parked and r.bot.in_pit:
+            seen_parked = True
+            parked_for += DT
+    assert seen_parked and r.pits >= 1, "it stopped in its box"
+    assert 9 <= parked_for / max(r.pits, 1) <= 16, parked_for / max(r.pits, 1)   # ~stop_s each (the last one may be cut)
+    assert laps >= 4 and r.pits >= 2, "and it went on racing between the stops"
+
+
+def test_it_brakes_in_time_for_a_stopped_car_and_a_new_session_forgets_a_pending_stop(tmp_path):
+    stopped, fast = racer(tmp_path, 200.0), racer(tmp_path, 200.0, pit_every_s=1.0)
+    stopped.bot.path, stopped.bot.s, stopped.bot.parked, stopped.bot.top = "fast", 300.0, False, 0.0
+    fast.bot.path, fast.bot.s, fast.bot.parked = "fast", 10.0, False
+    tightest = 1e9
+    for _ in range(int(40 / DT)):
+        fast.step(DT, [stopped, fast])
+        tightest = min(tightest, (stopped.bot.s - fast.bot.s) % stopped.bot.fast.total) if not fast.bot.in_pit else tightest
+    fast.reset()
+    assert tightest > 4.0 and fast.bot.parked and not fast.want_pit and fast.since_pit == 0.0

@@ -81,6 +81,7 @@ class Refused(Exception):
 class FakeDriver:
     def __init__(self, host: str, port: int, *, guid: int, name: str, car: str = "bmw_m3_e30", password: str = "",
                  checksums=None, tyre: str = ""):
+        self.lights = False                   # headlights on (status bit 0x20, as the game sends it; AssettoServer calls it CarStatusFlags.LightsOn)
         self.tyre = tyre                      # short name of the tyre compound (tyres.ini SHORT_NAME): without it the others see the car with no wheels
         self.host, self.port, self.guid, self.name, self.car, self.password = host, port, guid, name, car, password
         self.checksums = checksums            # callable(paths) -> bytes to send as the checksum packet, or None = don't send
@@ -282,6 +283,7 @@ class FakeDriver:
         self._seq = (self._seq + 1) & 0xFF
         x, y, z = self._pos
         st, gas = self._pedals()
+        st |= 0x20 if self.lights else 0
         vx, vy, vz = self._vel if getattr(self, "_vel", None) else (0.0, 0.0, self._speed)
         pak = struct.pack("<BI3f3f3f4BBBHB I h B f", self._seq, int((time.monotonic() - self._t0) * 1000),
                           x, y, z, -getattr(self, "_yaw", 0.0), 0.0, 0.0, vx, vy, vz,   # (the game turns the car about Y by -rotation.x: createFromEuler)

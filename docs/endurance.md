@@ -32,3 +32,9 @@ Diseño debatido el 2026-12-06 (Gemini + Codex: `multi-agent-mcp/logs/debate-202
 - **Banners** que recuerden hacer el pit (ventana, stint máximo, parada pendiente).
 - **Swap conserva el estado del auto** (combustible, daños, neumáticos). acServer vanilla reinicia al reconectar (wiki de ACSM): necesita mitigación CSP o aceptarlo por reglamento — decisión del dueño.
 - **Setup parcial por slot:** el primer piloto del slot puede ajustar todo; los siguientes solo ciertas partes (alerones…), no altura ni compresión de la suspensión. Reutilizar el setup firmado / `/admin/setup` del anti-cheat y comparar contra el del primer piloto con lista blanca de campos.
+
+## Medido en el sim con pilotos falsos (2026-12-06, `tests/test_endurance_sim.py`)
+- **El relevo `GUID=a;b` lo acepta el acServer real:** A y B toman el mismo `CAR_0`, las vueltas se suman en el tablero y otro piloto (C) sigue en su coche.
+- **PROBLEMA:** por ACSP el servidor da el PRIMER Steam ID de la entrada y el `DRIVERNAME` de la entrada para todos (el nombre del handshake no se usa). El tablero escribe el stint de B como si fuera de A: no se sabe quién conduce. Hace falta otro testigo: el hub CSP del propio piloto avisa de su Steam ID por chat (`ac.getUserSteamID()` existe) y el manager solo lo acepta si está en la lista del coche. Efecto colateral a vigilar: el token automático de telemetría (`_claim_issue`) se emite al GUID que el tablero cree que está en el coche.
+- No se puede medir sin el juego: combustible/daños al relevo (lo guarda el cliente, no el servidor).
+- Bots: `ops/race_bot.py` (frena para las curvas, hace cola detrás del coche de delante, para en su box) sobre `PaceBot`; faros siempre encendidos (bit 0x20 del estado); el pace car frena en curva continua (antes el recorte a 80 km/h en la entrada y el 10→0 en la caja eran un frenazo seco).

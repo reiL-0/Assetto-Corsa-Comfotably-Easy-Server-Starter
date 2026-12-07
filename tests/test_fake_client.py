@@ -37,7 +37,7 @@ NAMES = ["Ana", "Beto", "Carla"]
 class Rig:
     """A copy of the simulator (guids in the entry list: the server only lets in the ones it knows) + a plugin socket to command it."""
 
-    def __init__(self, tmp: Path, plugin: bool = True):
+    def __init__(self, tmp: Path, plugin: bool = True, guids: list[str] | None = None):   # `guids`: the GUID of each CAR_n (an endurance test: «a;b» = a shared car)
         if not (SIM / "acServer").exists():
             pytest.skip("needs the local acServer simulator (ACM_TEST_ACSERVER_SIM)")
         with socket.socket() as probe:                 # never talk to a server that is not ours (the ports are the simulator's fixed ones)
@@ -56,7 +56,7 @@ class Rig:
             (self.dir / "logs").mkdir(exist_ok=True)
             (self.dir / "results").mkdir(exist_ok=True)
             entry = (self.dir / "cfg" / "entry_list.ini")
-            it = iter(GUIDS)
+            it = iter(guids or GUIDS)
             entry.write_text(re.sub(r"GUID=.*\n", lambda m: f"GUID={next(it)}\n", entry.read_text()))
             cfg = self.dir / "cfg" / "server_cfg.ini"      # short sessions and waits: a timed session ends by itself in a minute
             cfg.write_text(re.sub(r"(?m)^(TIME=)\d+", r"\g<1>1", re.sub(r"(?m)^WAIT_TIME=\d+", "WAIT_TIME=5", re.sub(r"(?m)^RESULT_SCREEN_TIME=\d+", "RESULT_SCREEN_TIME=3", cfg.read_text()))))
