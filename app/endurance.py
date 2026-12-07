@@ -89,21 +89,32 @@ def share_cars(entries: list, team_cars: bool, spectator_slots: int) -> list:
 
 # --- stints: who drove how long, what the rules say about it, and the reminder to pit ---
 
+GRACE_PIT_S = 60.0   # after the lap of grace: the time to get from the line to the box when the pit lane crosses it
+
 def _runs(stints: list[dict], now: float) -> list[dict]:
     """The stints of one car with the consecutive ones of the SAME driver joined (a driver who reconnects after a crash did not change: his run goes on).
-    [{guid, name, start, seconds, open, verified}]; `seconds` counts the time connected (the car is his), `start` = when the run began, `open` = he is in the car now.
+    [{guid, name, start, seconds, open, verified, laps}] (`laps`: the seconds of the run at each crossing of the line); `seconds` counts the time connected (the car is his), `start` = when the run began, `open` = he is in the car now.
     Read from a request thread while the ACSP thread writes: a copy of the list and ONE read of each `end`."""
     runs: list[dict] = []
     for st in list(stints):
         end = st["end"]
         sec = max(0.0, (end if end is not None else now) - st["start"])
+        before = runs[-1]["seconds"] if runs and runs[-1]["guid"] == st["guid"] else 0.0
+        crossed = [before + max(0.0, t - st["start"]) for t in list(st.get("laps", ()))]
         if runs and runs[-1]["guid"] == st["guid"]:
+            runs[-1]["laps"] += crossed
             runs[-1]["seconds"] += sec
             runs[-1]["open"] = end is None
             runs[-1]["verified"] = runs[-1]["verified"] and st.get("verified", True)
         else:
-            runs.append({"guid": st["guid"], "name": st["name"], "start": st["start"], "seconds": sec, "open": end is None, "verified": st.get("verified", True)})
+            runs.append({"guid": st["guid"], "name": st["name"], "start": st["start"], "seconds": sec, "open": end is None, "verified": st.get("verified", True), "laps": crossed})
     return runs
+
+
+def _overstayed(run: dict, max_s: float) -> bool:
+    """A stint past its limit, with the lap of grace used up: the lap in progress at the limit and ONE whole lap more to come in."""
+    late = [t for t in run["laps"] if t > max_s]
+    return len(late) >= 2 and run["seconds"] > late[1] + GRACE_PIT_S
 
 
 def report(board, rules: dict | None, now: float, final: bool = False, slots: dict[int, list[str]] | None = None) -> list[dict]:
@@ -124,7 +135,7 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
         if d.car_id not in board.shared:
             pass   # (the rules are of a car with several drivers: a driver of their own car, or the pace car, hands it to nobody)
         elif max_s:
-            breaches += [{"kind": "max_stint", "guid": r["guid"], "name": r["name"], "seconds": round(r["seconds"]), "limit_s": max_s} for r in runs if r["seconds"] > max_s]
+            breaches += [{"kind": "max_stint", "guid": r["guid"], "name": r["name"], "seconds": round(r["seconds"]), "limit_s": max_s} for r in runs if _overstayed(r, max_s)]
         if min_s and final and d.car_id in board.shared:
             for g in dict.fromkeys([*drive, *(slots or {}).get(d.car_id, ())]):
                 if drive.get(g, 0.0) < min_s:
@@ -132,7 +143,7 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
         if d.car_id in board.shared and max(0, len(runs) - 1) < swaps:   # (a run is one driver's turn: coming back after a crash is not a swap)
             breaches.append({"kind": "min_swaps", "swaps": max(0, len(runs) - 1), "limit": swaps})
         out.append({"car_id": d.car_id, "model": d.model, "laps": d.laps, "connected": d.connected, "current": d.guid if d.connected else "",
-                    "runs": [{**r, "seconds": round(r["seconds"])} for r in runs], "drive_s": {g: round(v) for g, v in drive.items()}, "breaches": breaches})
+                    "runs": [{**{k: v for k, v in r.items() if k != "laps"}, "seconds": round(r["seconds"])} for r in runs], "drive_s": {g: round(v) for g, v in drive.items()}, "breaches": breaches})
     if (min_s and final) or swaps:   # a shared car nobody ever sat in: every one of its drivers is at 0
         seen = {c["car_id"] for c in out}
         out += [{"car_id": i, "model": "", "laps": 0, "connected": False, "current": "", "runs": [], "drive_s": {},

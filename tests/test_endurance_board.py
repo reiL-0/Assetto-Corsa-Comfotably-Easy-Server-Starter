@@ -106,8 +106,16 @@ def _swap_race():
     return b
 
 
+def _lapping(b, now):
+    """Every stint of every car crossed the line each 100 s while it lasted (a car that keeps going: what uses up the lap of grace)."""
+    for d in b.drivers:
+        for st in d.stints:
+            st["laps"] = [st["start"] + k * 100.0 for k in range(1, int(((st["end"] if st["end"] is not None else now) - st["start"]) // 100) + 1)]
+
+
 def test_the_report_counts_each_drivers_time_and_flags_the_stint_over_the_limit():
     b = _swap_race()
+    _lapping(b, 5700)
     car = endurance.report(b, RULES, 5700)[0]                       # Beto has had the car 20 min
     assert car["drive_s"] == {A: 4200, B: 1200} and car["current"] == B
     assert [(x["kind"], x["name"], x["seconds"]) for x in car["breaches"]] == [("max_stint", "Ana", 4200)]    # 70 min > 60: a breach right away; the minimum waits for the end
@@ -120,6 +128,7 @@ def test_a_driver_who_reconnects_after_a_crash_keeps_one_run():
     _conn(b, 0, "Ana", A, 0)
     _closed(b, 0, 1800)
     _conn(b, 0, "Ana", A, 1860)                                     # the same driver back: not a swap
+    _lapping(b, 3700)
     car = endurance.report(b, {"max_stint_min": 50}, 3700)[0]
     assert len(car["runs"]) == 1 and car["runs"][0]["seconds"] == 1800 + 1840 and car["breaches"][0]["kind"] == "max_stint"   # 61 min of one run
 
@@ -218,3 +227,24 @@ def test_the_swap_banners_say_how_many_are_done_and_warn_when_the_race_ends():
     assert len(endurance.swaps_due(b, {"min_swaps": 3}, 5770, set())) == 1     # no script after a minute: the pending notice goes anyway
     b.session["session_type"] = 1
     assert endurance.swaps_due(b, {"min_swaps": 3}, 5700, set()) == []         # practice
+
+
+def test_a_stint_over_its_limit_is_a_breach_only_after_the_lap_of_grace():
+    b = _race({0})
+    _conn(b, 0, "Ana", A, 0)
+    st = b.drivers[0].stints[-1]
+    rules = {"max_stint_min": 10}                                              # 600 s, laps of 100 s
+    kinds = lambda now: [x["kind"] for x in endurance.report(b, rules, now)[0]["breaches"]]
+    st["laps"] = [float(t) for t in range(100, 701, 100)]                      # crossed at 700: the lap in progress at the limit is over
+    assert kinds(750) == []
+    st["laps"].append(800.0)                                                   # the whole lap of grace is done: still the minute to reach the box
+    assert kinds(850) == []
+    assert kinds(900) == ["max_stint"]
+
+
+def test_the_boards_own_lap_events_feed_the_lap_of_grace():
+    b = _race({0})
+    _conn(b, 0, "Ana", A, 0)
+    for k in range(1, 9):
+        b.apply({"type": "lap_completed", "car_id": 0, "laptime_ms": 100_000, "cuts": 0, "leaderboard": [], "grip_level": 1.0}, now=k * 100.0)
+    assert [x["kind"] for x in endurance.report(b, {"max_stint_min": 10}, 900)[0]["breaches"]] == ["max_stint"]

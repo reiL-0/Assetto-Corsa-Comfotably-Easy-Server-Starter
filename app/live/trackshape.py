@@ -349,6 +349,13 @@ def straights(geo: dict, room_m: float) -> list[tuple[float, float]]:
     return [(out, cs[(i + 1) % len(cs)][0]) for i, (_in, out) in enumerate(cs) if ((cs[(i + 1) % len(cs)][0] - out) % 1.0) * geo["length_m"] >= room_m]
 
 
+def room_straights(geo: dict, room_m: float) -> list[tuple[float, float]]:
+    """Where a blue flag waits for room: the straights of `room_m` or more; on a track with none, the main straight (the one with the line; the longest if the line is in a corner)."""
+    every = straights(geo, 0)
+    main = [s for s in every if (0.0 - s[0]) % 1.0 <= (s[1] - s[0]) % 1.0] or sorted(every, key=lambda s: (s[1] - s[0]) % 1.0)[-1:]
+    return straights(geo, room_m) or main
+
+
 def blue_advice(geo: dict | None, room_m: float = 150) -> dict:
     """Which blue-flag counter suits a layout, from where there is room to give way. A suggestion for the admin: nothing is applied by itself.
     ponytail: only the length of the straights, not the width of the road (the AI line does not say it)."""

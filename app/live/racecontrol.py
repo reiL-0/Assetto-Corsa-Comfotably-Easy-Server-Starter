@@ -1546,7 +1546,7 @@ class RaceControl:
         at = self.blue_at.get(pair[0])
         if at is None:
             return False
-        into = [(at - a) % 1.0 for a, b in trackshape.straights(self.blue_geo, room) if (at - a) % 1.0 <= (b - a) % 1.0]
+        into = [(at - a) % 1.0 for a, b in trackshape.room_straights(self.blue_geo, room) if (at - a) % 1.0 <= (b - a) % 1.0]
         was = self.blue_room.get(pair)
         if not into:
             if was:

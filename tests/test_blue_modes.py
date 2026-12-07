@@ -120,3 +120,11 @@ def test_the_switch_off_keeps_the_settings_and_applies_none():
     saved = {"endurance_off": True, "endurance": {"max_stint_min": 10}, "classes": [1], "spectator_slots": 1, "entries": [{"spectator": True}]}
     assert endurance.active(saved) == {} and endurance.hub_view(saved, frozenset()) == {}
     assert endurance.active({**saved, "endurance_off": False})["classes"] == [1]
+
+
+def test_a_track_without_a_straight_that_long_uses_the_main_one():
+    from app.live import trackshape
+    geo = {"length_m": 1000.0, "corners": [(0.10, 0.20), (0.50, 0.55), (0.80, 0.90)]}
+    assert trackshape.room_straights(geo, 250) == trackshape.straights(geo, 250) != []
+    assert trackshape.room_straights(geo, 5000) == [(0.90, 0.10)]                                   # the one that crosses the line
+    assert trackshape.room_straights({"length_m": 1000.0, "corners": [(0.95, 0.05), (0.30, 0.40)]}, 5000) == [(0.40, 0.95)]   # the line in a corner: the longest

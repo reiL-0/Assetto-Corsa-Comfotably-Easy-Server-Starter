@@ -353,6 +353,8 @@ class LiveBoard:
 
             if d:
                 d.last_ms, d.laps = lap_ms, d.laps + 1
+                if d.stints and d.stints[-1]["end"] is None:
+                    d.stints[-1].setdefault("laps", []).append(now)   # (when the line was crossed: the endurance's lap of grace)
                 d.last_splits = lap_splits
                 d.total_ms += lap_ms
                 with self._inv_lock:

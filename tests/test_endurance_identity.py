@@ -190,6 +190,8 @@ def test_the_time_at_the_wheel_is_only_for_a_shared_car():
     connect(cl); connect(cl, car_id=1, guid=B, name="Solo")
     rules, late = {"max_stint_min": 1, "warn_before_min": 1}, __import__("time").time() + 600
     assert [c for c, _t in endurance.remind(cl.board, rules, late, set())] == [0]
+    for d in cl.board.drivers:
+        d.stints[-1]["laps"] = [d.stints[-1]["start"] + 100.0, d.stints[-1]["start"] + 200.0]   # past the limit and past the lap of grace
     assert {c["car_id"]: bool(c["breaches"]) for c in endurance.report(cl.board, rules, late)} == {0: True, 1: False}
 
 
