@@ -107,10 +107,11 @@ def _runs(stints: list[dict], now: float) -> list[dict]:
 
 
 def report(board, rules: dict | None, now: float, final: bool = False, slots: dict[int, list[str]] | None = None) -> list[dict]:
-    """One entry per car: its runs, the time each driver has driven and the rules' breaches. `final` (the race is over): a driver who drove less than `min_drive_min` is a breach too.
+    """One entry per car: its runs, the time each driver has driven and the rules' breaches. `final` (the race is over): a driver who drove less than `min_drive_min` is a breach too, and so is a car with fewer than `min_swaps` driver swaps.
     `slots` = {car_id: [the Steam IDs of the car's drivers]} (the entry list's shared cars): a driver who never sat in the car has driven 0, so he is short too.
     A suggestion for the stewards, never a verdict: nothing here is applied by itself."""
     max_s, min_s = (rules or {}).get("max_stint_min", 0) * 60, (rules or {}).get("min_drive_min", 0) * 60
+    swaps = (rules or {}).get("min_swaps", 0) if final else 0
     out = []
     for d in list(board.drivers):
         runs = _runs(d.stints, now)
@@ -128,12 +129,14 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
             for g in dict.fromkeys([*drive, *(slots or {}).get(d.car_id, ())]):
                 if drive.get(g, 0.0) < min_s:
                     breaches.append({"kind": "min_drive", "guid": g, "name": names.get(g, ""), "seconds": round(drive.get(g, 0.0)), "limit_s": min_s})
+        if d.car_id in board.shared and max(0, len(runs) - 1) < swaps:   # (a run is one driver's turn: coming back after a crash is not a swap)
+            breaches.append({"kind": "min_swaps", "swaps": max(0, len(runs) - 1), "limit": swaps})
         out.append({"car_id": d.car_id, "model": d.model, "laps": d.laps, "connected": d.connected, "current": d.guid if d.connected else "",
                     "runs": [{**r, "seconds": round(r["seconds"])} for r in runs], "drive_s": {g: round(v) for g, v in drive.items()}, "breaches": breaches})
-    if min_s and final:   # a shared car nobody ever sat in: every one of its drivers is at 0
+    if (min_s and final) or swaps:   # a shared car nobody ever sat in: every one of its drivers is at 0
         seen = {c["car_id"] for c in out}
         out += [{"car_id": i, "model": "", "laps": 0, "connected": False, "current": "", "runs": [], "drive_s": {},
-                 "breaches": [{"kind": "min_drive", "guid": g, "name": "", "seconds": 0, "limit_s": min_s} for g in gs]} for i, gs in (slots or {}).items() if i not in seen]
+                 "breaches": [{"kind": "min_drive", "guid": g, "name": "", "seconds": 0, "limit_s": min_s} for g in gs if min_s] + ([{"kind": "min_swaps", "swaps": 0, "limit": swaps}] if swaps else [])} for i, gs in (slots or {}).items() if i not in seen]
     return out
 
 

@@ -184,3 +184,13 @@ def test_the_public_board_says_who_has_driven_a_shared_car_and_for_how_long():
     other = _race(set())                                          # a car that is not shared carries none of it
     _conn(other, 0, "Ana", A, 0)
     assert "Drivers" not in endurance.annotate(other.leaderboard(now=10), other.drivers, other.shared, 10)["ConnectedDrivers"][0]
+
+
+def test_a_car_short_of_driver_swaps_is_reported_only_at_the_end():
+    b = _swap_race()                                                          # Ana, then Beto: one swap
+    rules = {"min_swaps": 2}
+    assert endurance.report(b, rules, 5700)[0]["breaches"] == []              # the race is not over: there is still time
+    assert endurance.report(b, rules, 5700, final=True)[0]["breaches"] == [{"kind": "min_swaps", "swaps": 1, "limit": 2}]
+    assert endurance.report(b, {"min_swaps": 1}, 5700, final=True)[0]["breaches"] == []
+    empty = endurance.report(_race({1}), rules, 100, final=True, slots={1: [A, B]})
+    assert [x for c in empty for x in c["breaches"]] == [{"kind": "min_swaps", "swaps": 0, "limit": 2}]   # nobody ever sat in it: once, not twice
