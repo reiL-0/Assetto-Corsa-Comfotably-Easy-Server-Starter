@@ -100,9 +100,11 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
             drive[r["guid"]] = drive.get(r["guid"], 0.0) + r["seconds"]
             names[r["guid"]] = r["name"]
         breaches = []
-        if max_s:
+        if d.car_id not in board.shared:
+            pass   # (the rules are of a car with several drivers: a driver of their own car, or the pace car, hands it to nobody)
+        elif max_s:
             breaches += [{"kind": "max_stint", "guid": r["guid"], "name": r["name"], "seconds": round(r["seconds"]), "limit_s": max_s} for r in runs if r["seconds"] > max_s]
-        if min_s and final:
+        if min_s and final and d.car_id in board.shared:
             for g in dict.fromkeys([*drive, *(slots or {}).get(d.car_id, ())]):
                 if drive.get(g, 0.0) < min_s:
                     breaches.append({"kind": "min_drive", "guid": g, "name": names.get(g, ""), "seconds": round(drive.get(g, 0.0)), "limit_s": min_s})
@@ -128,7 +130,7 @@ def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, 
     limit, before = rules["max_stint_min"] * 60, rules.get("warn_before_min", 5) * 60
     out = []
     for d in list(board.drivers):
-        if not d.connected:
+        if not d.connected or d.car_id not in board.shared:
             continue
         runs = _runs(d.stints, now)
         if not runs or not runs[-1]["open"]:

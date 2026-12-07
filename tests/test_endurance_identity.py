@@ -183,3 +183,11 @@ def test_the_panel_says_what_a_teammate_may_change():
     assert setupcheck.team_reference(78, 0, str(B), {}, ["dampers"]) == {"WING_1": 5}
     assert setupcheck.team_reference(78, 0, str(B), {}, []) == {"WING_1": 5, "DAMP_BUMP_LF": 3}, "nothing ticked; the cockpit stays free"
     assert set(SessionIn.model_fields["setup_free"].annotation.__args__[0].__args__[0].__args__) == set(setupcheck.TEAM_GROUPS)
+
+
+def test_the_time_at_the_wheel_is_only_for_a_shared_car():
+    cl, _ = client_with_shared_car()
+    connect(cl); connect(cl, car_id=1, guid=B, name="Solo")
+    rules, late = {"max_stint_min": 1, "warn_before_min": 1}, __import__("time").time() + 600
+    assert [c for c, _t in endurance.remind(cl.board, rules, late, set())] == [0]
+    assert {c["car_id"]: bool(c["breaches"]) for c in endurance.report(cl.board, rules, late)} == {0: True, 1: False}
