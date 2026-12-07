@@ -147,3 +147,16 @@ def test_the_boxes_come_from_the_kn5_of_each_layout_and_a_new_upload_replaces_th
     assert json.loads(pitentry.boxes_path("boxtrack", "gp").read_text()) == boxes["gp"]
     pitentry.commit_boxes({}, "boxtrack")
     assert not pitentry.boxes_path("boxtrack", "gp").exists(), "boxes of an older upload do not stay"
+
+
+def test_apply_adds_the_pace_cars_slot_and_says_when_none_is_left(monkeypatch):
+    sid, pace = _setup(), "76561198000000099"
+    r = api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "real", "pace_steam_id": pace})
+    assert r.status_code == 200, r.text
+    s = api.get(f"{V}/servers/{sid}").json()
+    assert s["config"]["SERVER"]["MAX_CLIENTS"] == 5 and [e.get("GUID") for e in s["entry_list"]][-1] == pace
+    monkeypatch.setattr(content, "pitboxes", lambda *a: 1)
+    full = {**BASE, "max_clients": 1, "entries": [{"model": "botbmw", "guid": "76561198000000011"}], "pace_source": "real", "pace_steam_id": pace}
+    r = api.post(f"{V}/servers/{sid}/apply", json=full)
+    assert r.status_code == 400 and "pace car" in r.json()["detail"], r.text
+    assert len(api.get(f"{V}/servers/{sid}").json()["entry_list"]) == 5, "a refused apply changes nothing"
