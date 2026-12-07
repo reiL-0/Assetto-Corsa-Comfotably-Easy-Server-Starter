@@ -413,6 +413,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
         self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
+        self._raced: set[int] | None = None   # the cars that are in the race (late join)
         self._car_state: dict[int, str] = {}   # car_id -> what the last driver's script said of a shared car (endurance), validated
         self._state_gen: dict[int, int] = {}   # car_id -> the connection (_gen) that already got it: only that one is listened to
         self._state_last: dict[int, float] = {}
@@ -484,6 +485,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 self.session_types[event["session_index"]] = event["session_type"]
             if t == "new_session":
                 self.shadow.new_session()
+                self._raced = set(self.cars) if event.get("session_type") == 3 else None   # (late join: only a race whose start we saw)
                 self._car_state.clear()   # (a new session is a new car)
                 from app import setupcheck
                 setupcheck.forget_team(self.server_id)
@@ -630,6 +632,10 @@ class ACSPClient(asyncio.DatagramProtocol):
             elif (rc := state_of(self.server_id, True, self.session)) and event["driver_guid"] in rc.disqualified:   # disqualified from this race: he does not come back to it
                 self.send(encode_kick_user(event["car_id"]))
                 metrics.enqueue(self.server_id, "dsq_kick", guid=event["driver_guid"], name=event["driver_name"])
+            elif self._too_late(event["car_id"], time.time()):
+                self.send(encode_send_chat(event["car_id"], "La inscripción a esta carrera ya cerró / Joining this race has closed"))
+                self.send(encode_kick_user(event["car_id"]))
+                metrics.enqueue(self.server_id, "late_join_kick", guid=event["driver_guid"], name=event["driver_name"])
             elif (self.session or {}).get("session_type") == 2:
                 self._kick_qualy_banned([event])
         elif t == "connection_closed":
@@ -838,6 +844,16 @@ class ACSPClient(asyncio.DatagramProtocol):
             return
         self._state_last[car_id] = now
         self._car_state[car_id] = ":".join(",".join(f"{v:g}" for v in g) for g in groups)
+
+    def _too_late(self, car_id: int, now: float) -> bool:
+        """Endurance `late_join_min`: a car that was not in the race by that minute stays out; one that was (a driver swap, a reconnection) always comes back. A race whose
+        start this manager did not see (a restart) lets everybody in."""
+        limit = (getattr(self, "endurance_rules", None) or {}).get("late_join_min", 0)
+        if not limit or self._raced is None or (self.session or {}).get("session_type") != 3 or not self.session_t0:
+            return False
+        if now - self.session_t0 <= limit * 60:
+            self._raced.add(car_id)
+        return car_id not in self._raced
 
     def _kick_qualy_banned(self, cars: list[dict]) -> None:
         """The league keeps some drivers from qualifying (app/league.py): they are kicked while the server is in qualifying and can come

@@ -28,6 +28,7 @@ from copy import deepcopy
 from typing import NamedTuple
 
 from app.config import settings
+from app.live import trackshape
 from app.live import (
     autoflags as flag_rules,
     caution as caution_rules,
@@ -134,6 +135,7 @@ FORMATION_LAPS = 0                # crossings after the first one at which the p
 GO_ARM_FROM, GO_ARM_TO = 0.25, 0.75   # of a lap: after "one to go" the car that takes the restart has to be seen in this stretch before its next crossing can bring the green
 RACE_TYPE = 3                     # ACSP session_type of a race
 DT_STOP_KMH = 5.0                 # a car this slow in the pit lane has stopped: a stop (tyres, fuel, repairs) is not a drive-through
+BLUE_ROOM_S = 3.0   # s on a straight with room, after the count of a blue flag is over, before it is an offence
 PIT_CLEAR = 6.0                  # s after a pit-lane report during which a standing car is not a stopped car on the track (two reports of the hub)
 STANDING = 5.0                   # km/h under which a car is standing (a spun or parked car is not a violator)
 
@@ -202,6 +204,13 @@ class RaceControl:
         self.rules: dict | None = None          # the rules of the flags (app/rulebook.py, as dicts): set by the monitor from its cache (None: the defaults)
         self.blue_since: dict[tuple[int, int], float] = {}   # (car in front, quicker car behind) -> when this blue appeared (the field's clock): the time to let it through counts from here
         self.blue_ignored: set[tuple[int, int]] = set()      # the pairs whose present blue already cost an offence: one per appearance
+        self.blue_from: dict[tuple[int, int], float] = {}    # pair -> the progress of the car shown the flag when it appeared (corners / laps counters)
+        self.blue_epoch: dict[tuple[int, int], tuple] = {}
+        self.blue_room_since: dict[tuple[int, int], float] = {}
+        self.blue_at: dict[int, float] = {}
+        self.blue_geo: dict | None = None                    # the track's corners (app/live/trackshape.geometry), loaded by a request thread
+        self.blue_geo_try = (None, 0.0)
+        self.shared_cars: frozenset[int] = frozenset()      # endurance: the cars of several drivers (their mandatory stops count together)
         self.flag_count: dict[tuple, int] = {}               # (driver, flag kind) -> offences of this session (the n-th one picks the ladder step)
         self.conduct: dict[str, int] = {}                    # driver -> sanctions earned in this race (every flag, DRS, the cuts ladder): the black-and-white and the black flag come from it
         self.disqualified: set[str] = set()                  # drivers disqualified in this race (a black flag the director showed and they ignored): out of the server, and they cannot come back to it
@@ -340,6 +349,9 @@ class RaceControl:
         self._pit_seen: dict[int, float] = {}  # car id -> when the hub last said it is in the pit lane
         self._visit_start: dict[int, float] = {}   # car id -> when its pit-lane visit of now began (a drive-through is served when the visit ENDS: `_close_visit`)
         self._visit_stopped: set[int] = set()      # cars that stood still at some point of that visit
+        self._still_from: dict[int, float] = {}    # car id -> since when it stands still in this visit
+        self._still_for: dict[int, float] = {}     # car id -> the longest it stood still in this visit
+        self.mpit_stops: dict[str, int] = {}       # who (`_mpit_key`) -> valid mandatory stops made
 
     def audit(self, kind, **fields):
         session = self.session_ref if isinstance(self.session_ref, dict) else {}
@@ -1180,6 +1192,8 @@ class RaceControl:
             with _lock:
                 if car_id in self._visit_start:   # (a "no" also comes every few seconds under a caution from a car on the track: only the end of a real visit is a stop)
                     self._mpit_visit(car_id, car_id in self._visit_stopped, stop or {})
+                self._still_from.pop(car_id, None)
+                self._still_for.pop(car_id, None)
                 self._close_visit(car_id)
             return
         if in_pit:
@@ -1190,6 +1204,10 @@ class RaceControl:
                 self._visit_start.setdefault(car_id, self._pit_seen[car_id])
                 if kmh is not None and kmh < DT_STOP_KMH:   # ponytail: the speed is read when a report comes (every 1-3 s): a stop shorter than that is not seen. A real stop (tyres, fuel) is longer; a sampled minimum speed if it ever matters
                     self._visit_stopped.add(car_id)
+                    at = self._pit_seen[car_id]
+                    self._still_for[car_id] = max(self._still_for.get(car_id, 0.0), at - self._still_from.setdefault(car_id, at))
+                elif kmh is not None:
+                    self._still_from.pop(car_id, None)
                 # Keep the return command through parking: pit-lane entry is not
                 # the box, and switching to wait would release the hub's brake.
                 if car_id == self.pace_car and self.pace_car_in:
@@ -1475,7 +1493,7 @@ class RaceControl:
                 self.audit("automatic_flag", event=event, flag_mode=flag_mode, speeds=speeds,
                            length_m=length, thresholds=raceaudit.thresholds(flag_rules),
                            executed=flag_mode == "live")
-            self._blue_judge(mono, now, racing and self.autoflags.modes.get("blue") == "live")
+            self._blue_judge(mono, now, racing and self.autoflags.modes.get("blue") == "live", samples)
             self._flag_judges(samples, speeds, mono, now, racing, in_pit)
 
     @fieldrec.capture(_lock)
@@ -1506,18 +1524,50 @@ class RaceControl:
     def _blue_rule(self) -> dict:
         return self._rule("blue")
 
-    def _blue_judge(self, mono: float, now: float, live: bool) -> None:
+    def _blue_left(self, pair: tuple, rule: dict, mono: float) -> tuple[float, str]:
+        """What is left of the permission and its unit ("s", "c" corners, "l" laps). Corners and laps are those driven by the car shown the flag since it appeared; without the
+        progress of that car, or the corners of the track, it is the time."""
+        mode = rule.get("mode", "time")
+        p0, p1 = self.blue_from.get(pair), self.blue_at.get(pair[0])
+        if p0 is not None and p1 is not None:
+            if mode == "laps":
+                return max(0, rule.get("yield_laps", 1) - (math.floor(p1) - math.floor(p0))), "l"
+            if mode == "corners" and self.blue_geo:
+                done = sum(math.floor(p1 - out) - math.floor(p0 - out) for _in, out in self.blue_geo["corners"])
+                return max(0, rule.get("yield_corners", 3) - done), "c"
+        return max(0, rule["yield_s"] - (mono - self.blue_since.get(pair, mono))), "s"
+
+    def _blue_room(self, pair: tuple, rule: dict, mono: float) -> bool:
+        """The count is over: is there room to give way? With `room_m` and a known track the car shown the flag must have been on a long enough straight for BLUE_ROOM_S."""
+        room = rule.get("room_m", 0)
+        if not room or not self.blue_geo:
+            return True
+        at = self.blue_at.get(pair[0])
+        if at is None or not any((at - a) % 1.0 <= (b - a) % 1.0 for a, b in trackshape.straights(self.blue_geo, room)):
+            self.blue_room_since.pop(pair, None)
+            return False
+        return mono - self.blue_room_since.setdefault(pair, mono) >= BLUE_ROOM_S
+
+    def _blue_judge(self, mono: float, now: float, live: bool, samples: dict | None = None) -> None:
         """The blue flag's countdown and offences: a pair that has had its blue for `yield_s` seconds without it going away commits ONE offence of the car in front (per appearance of the flag). Under the lock."""
         rule = self._blue_rule()
         pairs = set(self.autoflags.blue)
         for k in [k for k in self.blue_since if k not in pairs]:
-            del self.blue_since[k]; self.blue_ignored.discard(k)
+            del self.blue_since[k]; self.blue_ignored.discard(k); self.blue_from.pop(k, None); self.blue_room_since.pop(k, None)
+        self.blue_at = {car: s.progress for car, s in (samples or {}).items()}
         for k in pairs:
             self.blue_since.setdefault(k, mono)
+            s = (samples or {}).get(k[0])
+            if s is not None:
+                if self.blue_epoch.get(k) != (s.epoch, s.generation):   # (a teleport or another driver: the count of corners / laps starts again, never a false offence)
+                    self.blue_epoch[k] = (s.epoch, s.generation)
+                    self.blue_from[k] = s.progress
+        for k in [k for k in self.blue_epoch if k not in pairs]:
+            del self.blue_epoch[k]
         if not (live and rule["ladder"]):
             return
         for (a, b), since in list(self.blue_since.items()):
-            if mono - since >= rule["yield_s"] and (a, b) not in self.blue_ignored:
+            if (a, b) not in self.blue_ignored and self._blue_left((a, b), rule, mono)[0] <= 0 and self._blue_room((a, b), rule, mono):
                 self.blue_ignored.add((a, b))
                 self._blue_offence(a, b, rule, now)
 
@@ -1603,29 +1653,37 @@ class RaceControl:
         if not rule or not guid or car == self.pace_car:
             return
         if stopped and stop.get("tyres"):   # (tyres are only changed standing still: a visit the manager did not see stop brings no compound)
-            self.mpit_compounds.setdefault(guid, set()).update(c for c in (stop.get("cfrom"), stop.get("cto")) if isinstance(c, int))
+            self.mpit_compounds.setdefault(self._mpit_key(car, guid), set()).update(c for c in (stop.get("cfrom"), stop.get("cto")) if isinstance(c, int))
         lap = self._laps_of.get(car, 0) + 1   # (the lap the car is on)
         in_window = lap >= rule["from_lap"] and (not rule["to_lap"] or lap <= rule["to_lap"])
         ok = stopped and in_window and (not rule["require_tyres"] or bool(stop.get("tyres"))) \
-            and (not rule["require_fuel"] or float(stop.get("fuel") or 0) >= max(rule["min_fuel_l"], 0.5))
+            and (not rule["require_fuel"] or float(stop.get("fuel") or 0) >= max(rule["min_fuel_l"], 0.5)) \
+            and self._still_for.get(car, 0.0) >= rule.get("min_pit_s", 0) - 3   # (the reports come every 1-3 s: what is measured is short by up to that)
         self.audit("mandatory_pit_visit", car=car, driver=guid, lap=lap, stopped=stopped, in_window=in_window, stop=stop, valid=ok, executed=True)
-        if ok and guid not in self.mpit_done:
-            self.mpit_done.add(guid)
+        key = self._mpit_key(car, guid)
+        if ok and key not in self.mpit_done:
+            self.mpit_stops[key] = self.mpit_stops.get(key, 0) + 1
+            if self.mpit_stops[key] >= rule.get("min_stops", 1):
+                self.mpit_done.add(key)
             self._bump()
+
+    def _mpit_key(self, car: int, guid: str) -> str:
+        return f"car:{car}" if car in self.shared_cars else guid
 
     def _mpit_made(self, guid: str, rule: dict) -> bool:
         return guid in self.mpit_done and (not rule["two_compounds"] or len(self.mpit_compounds.get(guid, ())) >= 2)
 
     def _mpit_charge(self, car: int, guid: str, rule: dict, now: float, step: int) -> None:
         """The mandatory stop was not made: `step` 0 = a drive-through (its `unserved_s` on the result if never served), N = N s on the result. Once per driver and race. Under the lock."""
-        if self._flag_sanction("mandatory_pit", car, {"ladder": [step], "unserved_s": rule["unserved_s"]}, now, conduct=False, two_compounds=guid in self.mpit_done):
-            self.mpit_charged.add(guid)   # (only when it was written down: a full ledger tries again at the next lap)
+        key = self._mpit_key(car, guid)
+        if self._flag_sanction("mandatory_pit", car, {"ladder": [step], "unserved_s": rule["unserved_s"]}, now, conduct=False, two_compounds=key in self.mpit_done):
+            self.mpit_charged.add(key)   # (only when it was written down: a full ledger tries again at the next lap)
 
     def _mpit_lap(self, car: int, laps: int, now: float) -> None:
         """`car` completed lap `laps`: the window closed behind it (`to_lap`) without the stop = a drive-through. Under the lock."""
         rule = self._mpit_rule()
         guid = str(self.audit_guids.get(car) or "")
-        if rule and guid and car != self.pace_car and rule["to_lap"] and laps >= rule["to_lap"] and guid not in self.mpit_charged and not self._mpit_made(guid, rule):
+        if rule and guid and car != self.pace_car and rule["to_lap"] and laps >= rule["to_lap"] and self._mpit_key(car, guid) not in self.mpit_charged and not self._mpit_made(self._mpit_key(car, guid), rule):
             self._mpit_charge(car, guid, rule, now, 0)
 
     def _mpit_finish(self, now: float) -> None:
@@ -1636,7 +1694,7 @@ class RaceControl:
             return
         for car, laps in list(self._laps_of.items()):
             guid = str(self.audit_guids.get(car) or "")
-            if guid and car != self.pace_car and laps + 1 >= rule["from_lap"] and guid not in self.mpit_charged and not self._mpit_made(guid, rule):
+            if guid and car != self.pace_car and laps + 1 >= rule["from_lap"] and self._mpit_key(car, guid) not in self.mpit_charged and not self._mpit_made(self._mpit_key(car, guid), rule):
                 self._mpit_charge(car, guid, rule, now, rule["unserved_s"])
 
     def mpit_view(self) -> dict | None:
@@ -1644,7 +1702,7 @@ class RaceControl:
         rule = self._mpit_rule()
         if not rule:
             return None
-        cars = {c: str(g or "") for c, g in self.audit_guids.items()}
+        cars = {c: self._mpit_key(c, str(g or "")) for c, g in self.audit_guids.items()}
         return {**rule, "made": sorted(c for c, g in cars.items() if g and self._mpit_made(g, rule)), "charged": sorted(c for c, g in cars.items() if g in self.mpit_charged)}   # (slots, not Steam IDs: the hub reads this)
 
     def _dt_due(self, car: int, kind: str, laps: int, seconds: int) -> None:
@@ -1739,7 +1797,9 @@ class RaceControl:
         rule = self._mpit_rule()
         if not rule:
             return None
-        return {"rule": dict(rule), "made": {g for g in self.mpit_done if self._mpit_made(g, rule)}, "charged": set(self.mpit_charged)}
+        by_car = {str(g): self._mpit_key(c, str(g)) for c, g in self.audit_guids.items() if g}   # (a shared car's stops are the car's: shown to whoever sits in it now)
+        return {"rule": dict(rule), "made": {g for g in self.mpit_done if self._mpit_made(g, rule)} | {g for g, k in by_car.items() if self._mpit_made(k, rule)},
+                "charged": set(self.mpit_charged) | {g for g, k in by_car.items() if k in self.mpit_charged}}
 
     def show_black(self, car: int) -> bool:
         """The DIRECTOR shows the black flag to a car: it has `pit_laps` laps to come into the pits or it is disqualified (the only way a black flag is given: no rule gives it by itself). False when the car has no
@@ -1935,7 +1995,10 @@ class RaceControl:
                     guid = str(self.audit_guids.get(slot) or "")
                     n = self.flag_count.get((guid, "blue"), 0)
                     ladder = rule["ladder"]
-                    res["blue"].update(left_s=max(0, math.ceil(rule["yield_s"] - (mono - self.blue_since.get(k, mono)))), n=n, step=ladder[min(n, len(ladder) - 1)], ignored=k in self.blue_ignored)
+                    left, unit = self._blue_left(k, rule, mono)
+                    res["blue"].update(left_s=math.ceil(left), n=n, step=ladder[min(n, len(ladder) - 1)], ignored=k in self.blue_ignored)
+                    if unit != "s":
+                        res["blue"]["unit"] = unit
             extra = self._personal_flags(slot, fresh_modes)
             if extra:
                 res = {**(res or {"blue": None, "danger": None, "age_ms": 0, "session": self.autoflags.uid}), **extra}

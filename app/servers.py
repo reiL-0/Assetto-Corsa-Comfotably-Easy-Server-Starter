@@ -440,7 +440,10 @@ def _rules_view(s: Server) -> dict:
     from app import league
     from app.rulebook import PRESETS
     det, _ = league.server_detectors(s)
-    return {"preset": (s.rules or {}).get("preset"), "detectors": (s.rules or {}).get("detectors") or {}, "neutralization": (s.rules or {}).get("neutralization") or {}, "effective": det.model_dump(), "effective_neutralization": league.effective_rules(s.id)["neutralization"], "server_neutralization": _server_neutralization(s), "league_overrides": _league_overrides(s), "presets": sorted(PRESETS)}
+    from app.live import trackshape
+    ses = s.session or {}
+    advice = trackshape.blue_advice(trackshape.geometry(ses.get("track"), ses.get("track_config")))
+    return {"blue_advice": advice, "preset": (s.rules or {}).get("preset"), "detectors": (s.rules or {}).get("detectors") or {}, "neutralization": (s.rules or {}).get("neutralization") or {}, "effective": det.model_dump(), "effective_neutralization": league.effective_rules(s.id)["neutralization"], "server_neutralization": _server_neutralization(s), "league_overrides": _league_overrides(s), "presets": sorted(PRESETS)}
 
 
 @router.get("/{server_id}/rules")

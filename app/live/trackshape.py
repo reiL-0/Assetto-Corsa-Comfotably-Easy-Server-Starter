@@ -145,7 +145,7 @@ def find_corners(points: list[tuple[float, float]]) -> list[dict]:
         if abs(math.degrees(sum(turn[i] for i in r))) < MIN_TURN_DEG:
             continue
         apex = max(r, key=lambda i: abs(k[i]))
-        out.append({"x": round(points[apex][0], 1), "z": round(points[apex][1], 1), "spline": round(apex / n, 4), "dir": 1 if k[apex] > 0 else -1})
+        out.append({"x": round(points[apex][0], 1), "z": round(points[apex][1], 1), "spline": round(apex / n, 4), "dir": 1 if k[apex] > 0 else -1, "in": round(r[0] / n, 4), "out": round(r[-1] / n, 4)})
     out.sort(key=lambda c: c["spline"])
     for i, c in enumerate(out):
         c["name"] = f"T{i + 1}"
@@ -330,3 +330,38 @@ def get(track: str | None, config: str | None) -> dict | None:
         shape = None
     _cache[key] = (time.monotonic(), shape)
     return shape
+
+
+def geometry(track: str | None, config: str | None) -> dict | None:
+    """{length_m, corners: [(in, out)]} of a layout whose shape has been learnt (fractions of the lap, worked out again from the kept points); None until then."""
+    key = _key(track, config)
+    shape = _read(key) if key[0] else None
+    if not shape:
+        return None
+    pts = shape["points"]
+    corners = [(c["in"], c["out"]) for c in find_corners(pts)]
+    return {"length_m": sum(math.dist(pts[i - 1], pts[i]) for i in range(len(pts))), "corners": corners} if corners else None
+
+
+def straights(geo: dict, room_m: float) -> list[tuple[float, float]]:
+    """The (from, to) fractions of the straights of at least `room_m` metres, between a corner's exit and the next one's entry (`to` < `from` across the line)."""
+    cs = sorted(geo["corners"])
+    return [(out, cs[(i + 1) % len(cs)][0]) for i, (_in, out) in enumerate(cs) if ((cs[(i + 1) % len(cs)][0] - out) % 1.0) * geo["length_m"] >= room_m]
+
+
+def blue_advice(geo: dict | None, room_m: float = 150) -> dict:
+    """Which blue-flag counter suits a layout, from where there is room to give way. A suggestion for the admin: nothing is applied by itself.
+    ponytail: only the length of the straights, not the width of the road (the AI line does not say it)."""
+    if not geo:
+        return {"mode": "time", "reason": "unknown"}
+    free = straights(geo, room_m)
+    if not free:
+        return {"mode": "laps", "yield_laps": 1, "reason": "no_room", "room_m": room_m}
+    starts = sorted(a for a, _b in free)
+    ends = sorted(b for _a, b in free)
+    worst = max(((min(starts, key=lambda a: (a - e) % 1.0) - e) % 1.0, e) for e in ends)   # the longest stretch with nowhere to give way: (fraction, where it begins)
+    metres = round(worst[0] * geo["length_m"])
+    if metres <= 600:
+        return {"mode": "time", "reason": "room_often", "gap_m": metres, "room_m": room_m}
+    between = sum(1 for c_in, _o in geo["corners"] if (c_in - worst[1]) % 1.0 < worst[0])
+    return {"mode": "corners", "yield_corners": min(40, between + 1), "reason": "narrow", "gap_m": metres, "room_m": room_m}

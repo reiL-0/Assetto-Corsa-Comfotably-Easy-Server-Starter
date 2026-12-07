@@ -189,6 +189,7 @@ class EnduranceIn(BaseModel):
     max_stint_min: int = Field(default=0, ge=0, le=720)    # most minutes a driver may stay in the car in one run
     min_drive_min: int = Field(default=0, ge=0, le=720)    # fewest minutes each driver of a car must have driven by the end of the race
     warn_before_min: int = Field(default=5, ge=1, le=60)   # the reminder to pit comes this long before the stint is over
+    late_join_min: int = Field(default=0, ge=0, le=1440)   # a car that was not in the race by this minute is not let in (a driver swap of a car that was, is)
 
 
 class SessionIn(BaseModel):

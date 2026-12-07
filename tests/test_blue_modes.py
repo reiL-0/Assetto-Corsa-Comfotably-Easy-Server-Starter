@@ -1,0 +1,98 @@
+"""The three counters of the blue flag (time, corners, laps), the wait for room, the advice per track, several mandatory stops and the late join."""
+import hashlib
+import math
+
+from app.live import trackshape
+from app.live.field import Sample
+from app.live.racecontrol import BLUE_ROOM_S, RaceControl
+from app.rulebook import BlueRule, MandatoryPitRule
+
+GEO = {"length_m": 4000.0, "corners": [(0.10, 0.12), (0.14, 0.16), (0.18, 0.20), (0.60, 0.62)]}   # tight at the start, long straights after
+
+
+def smp(p, epoch=0):
+    return Sample(p, epoch, 0, 0.0, 0.0)
+
+
+def rc_with(**blue):
+    rc = RaceControl.__new__(RaceControl)
+    rule = {**BlueRule().model_dump(), **blue}
+    rc.rules = {"blue": rule}
+    rc.blue_since, rc.blue_ignored, rc.blue_from, rc.blue_epoch, rc.blue_room_since, rc.blue_at, rc.blue_geo = {}, set(), {}, {}, {}, {}, GEO
+    rc.autoflags = type("A", (), {"blue": {(1, 2): 30.0}})()
+    got = []
+    rc._blue_offence = lambda a, b, r, now: got.append((a, b))
+    return rc, got
+
+
+def run(rc, mono, p, epoch=0):
+    rc._blue_judge(mono, 0.0, True, {1: smp(p, epoch), 2: smp(p - 1.0)})
+
+
+def test_a_rulebook_that_does_not_use_the_new_fields_is_the_same_document():
+    assert set(BlueRule().model_dump()) == {"yield_s", "pace_margin_pct", "pace_laps", "ladder", "unserved_s"}
+    assert "min_stops" not in MandatoryPitRule().model_dump() and BlueRule(mode="laps").model_dump()["mode"] == "laps"
+
+
+def test_corners_count_the_ones_driven_even_across_the_line():
+    rc, got = rc_with(mode="corners", yield_corners=2)
+    run(rc, 0, 1.59)
+    run(rc, 100, 1.63)          # one corner, and far more than yield_s: no offence
+    assert not got and rc._blue_left((1, 2), rc.rules["blue"], 100) == (1, "c")
+    run(rc, 101, 2.13)          # the line crossed, the next corner left behind
+    assert got == [(1, 2)]
+
+
+def test_laps_and_a_teleport_starts_the_count_again():
+    rc, got = rc_with(mode="laps", yield_laps=1)
+    run(rc, 0, 0.9)
+    run(rc, 1, 1.2, epoch=1)
+    assert not got
+    run(rc, 2, 1.9, epoch=1)
+    assert not got
+    run(rc, 3, 2.01, epoch=1)
+    assert got == [(1, 2)]
+
+
+def test_no_offence_until_there_is_room():
+    rc, got = rc_with(yield_s=5, room_m=300)
+    run(rc, 0, 0.13)
+    run(rc, 60, 0.17)           # between two tight corners (80 m): no room
+    assert not got
+    run(rc, 61, 0.30)           # the long straight
+    assert not got
+    run(rc, 61 + BLUE_ROOM_S, 0.33)
+    assert got == [(1, 2)]
+
+
+def test_the_advice_per_track():
+    assert trackshape.blue_advice(None)["mode"] == "time"
+    assert trackshape.blue_advice(GEO)["mode"] == "time", "never more than a few hundred metres without a long straight"
+    tight = {"length_m": 2000.0, "corners": [(i / 20, i / 20 + 0.02) for i in range(20)]}   # never more than 60 m straight
+    assert trackshape.blue_advice(tight)["mode"] == "laps"
+    street = {"length_m": 6000.0, "corners": [(i / 50, i / 50 + 0.015) for i in range(20)] + [(0.7, 0.72)]}
+    advice = trackshape.blue_advice(street)
+    assert advice["mode"] == "corners" and advice["yield_corners"] >= 19, advice
+
+
+def test_late_join_lets_a_swap_back_in_and_keeps_a_new_car_out():
+    from app.live.acsp import ACSPClient
+    cl = ACSPClient.__new__(ACSPClient)
+    cl.endurance_rules, cl.session, cl.session_t0, cl._raced = {"late_join_min": 10}, {"session_type": 3}, 1000.0, {0}
+    assert not cl._too_late(1, 1000.0 + 500) and not cl._too_late(1, 1000.0 + 5000) and not cl._too_late(0, 1000.0 + 5000)
+    assert cl._too_late(2, 1000.0 + 5000)
+    cl._raced = None
+    assert not cl._too_late(2, 1000.0 + 5000)
+
+
+def test_a_shared_car_adds_up_its_stops_and_a_short_stop_does_not_count():
+    rc = RaceControl.__new__(RaceControl)
+    rule = {**MandatoryPitRule(min_stops=2, min_pit_s=20).model_dump()}
+    rc.rules, rc._is_race, rc.pace_car, rc.shared_cars, rc._laps_of = {"mandatory_pit": rule}, lambda: True, None, frozenset({0}), {}
+    rc.mpit_done, rc.mpit_charged, rc.mpit_compounds, rc.mpit_stops = set(), set(), {}, {}
+    rc.audit, rc._bump = lambda *a, **k: None, lambda: None
+    for guid, still, stops in (("A", 5, 0), ("A", 25, 1), ("B", 25, 2)):
+        rc.audit_guids, rc._still_for = {0: guid}, {0: still}
+        rc._mpit_visit(0, True, {"tyres": True})
+        assert rc.mpit_stops.get("car:0", 0) == stops
+    assert rc._mpit_marks()["made"] >= {"B"}

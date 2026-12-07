@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
 from app.models import DEFAULT_POINTS_SYSTEM, Championship
 
@@ -97,6 +97,11 @@ class DrsRule(_Strict):
         return self
 
 
+def _without(d: dict, defaults: dict) -> dict:
+    """A newer field at its default is left out of the dump: a rulebook that does not use it is the same document (and the same revision hash) as before the field existed."""
+    return {k: v for k, v in d.items() if not (k in defaults and v == defaults[k])}
+
+
 class BlueRule(_Strict):
     """The blue flag as a rule (app/live/flagpace.py, RaceControl.autoflags_tick). It shows only when the car behind has more PACE than the one it is about to lap (the median of its last `pace_laps` clean laps is at
     least `pace_margin_pct` % better; with no pace known there is no blue), and not in NASCAR. A driver who has not let it through after `yield_s` seconds commits one offence per appearance of the flag: the
@@ -108,6 +113,14 @@ class BlueRule(_Strict):
     pace_laps: int = Field(default=3, ge=2, le=10)
     ladder: list[Annotated[int, Field(ge=0, le=600)]] = Field(default_factory=lambda: [0, 5], max_length=10)
     unserved_s: int = Field(default=10, ge=1, le=60)
+    mode: Literal["time", "corners", "laps"] = "time"   # what counts down the permission: `yield_s` seconds, `yield_corners` corners driven, `yield_laps` times over the line
+    yield_corners: int = Field(default=3, ge=1, le=40)
+    yield_laps: int = Field(default=1, ge=1, le=5)
+    room_m: int = Field(default=0, ge=0, le=2000)   # > 0: once the count is over, the offence waits for a straight of at least this many metres (no room, no offence: Baku)
+
+    @model_serializer(mode="wrap")
+    def _legacy(self, handler):
+        return _without(handler(self), {"mode": "time", "yield_corners": 3, "yield_laps": 1, "room_m": 0})
 
 
 _Ladder = list[Annotated[int, Field(ge=0, le=600)]]   # a sanction ladder: 0 = a drive-through, N = N seconds on the result; the last step repeats; empty = no sanction
@@ -202,6 +215,12 @@ class MandatoryPitRule(_Strict):
     min_fuel_l: int = Field(default=0, ge=0, le=500)
     two_compounds: bool = False
     unserved_s: int = Field(default=30, ge=1, le=600)
+    min_stops: int = Field(default=1, ge=1, le=50)    # endurance: this many valid stops (a shared car's count together)
+    min_pit_s: int = Field(default=0, ge=0, le=600)   # a stop counts only if the car stood still at least this long
+
+    @model_serializer(mode="wrap")
+    def _legacy(self, handler):
+        return _without(handler(self), {"min_stops": 1, "min_pit_s": 0})
 
     @model_validator(mode="after")
     def _window(self):

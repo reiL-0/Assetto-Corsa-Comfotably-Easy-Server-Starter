@@ -484,6 +484,7 @@ def autoflags_tick(now: float) -> None:
             rc.audit("flag_mode_change", previous=rc.flag_modes, modes=modes, executed=True)
         rc.flag_modes = modes   # (no fresh reading of the league: nothing live)
         rc.oval = inst.acsp.oval
+        rc.shared_cars = inst.acsp.board.shared
         rc.autoflags_tick(samples, speeds, inst.acsp.length.metres(), mono, now)
         grid_boxes(inst, rc, speeds)
         for act in rc.formation_tick(samples, speeds):   # (an F1 rolling start: regroup on the grid, then the green; a NASCAR one returns nothing)
@@ -630,6 +631,7 @@ def race_state(server_id: int, sess: SessionDep) -> dict:
         give_back_rule_of(server_id)
     if rc and inst:
         refresh_zones(rc)
+        refresh_blue(rc, inst)
     server = _get(sess, server_id)
     hold = _pit_hold(server_id, inst)
     pace_source = (server.session or {}).get("pace_source") or "real"   # (the pace bot reads it to know whether it should be on the server at all)
@@ -713,6 +715,7 @@ def report_pit(server_id: int, body: PitIn, sess: SessionDep) -> None:
         raise HTTPException(409, "that car is not that driver")
     rc = state_of(server_id, True, inst.acsp.session)
     if rc:
+        rc.shared_cars = inst.acsp.board.shared   # (before the stop is judged: it is written under the car or under the driver)
         rc.report_pit(body.car_id, body.pit, kmh=speed_kmh(car), stop=body.model_dump(include={"tyres", "fuel", "cfrom", "cto"}, exclude_none=True))
         if body.pit and rc.pace_car_in and body.car_id == rc.pace_car:
             auto_green(server_id, rc, body.car_id)   # (alone on the track the pace car IS the restart: its arrival in the pits brings the green)
@@ -852,6 +855,20 @@ def refresh_pit_limit(rc, server_id: int) -> None:
         if gen == rc.pit_limit_gen:   # (not when the director saved a new limit while this was reading)
             rc.pit_limit = limit
             rc.pit_entry = entry
+
+
+def refresh_blue(rc, inst) -> None:
+    """The shared cars (their mandatory stops count together) and, for a blue flag that counts corners or waits for room, the track's corners (a request thread: it reads
+    the database; asked again every minute until the track's shape has been learnt)."""
+    rc.shared_cars = inst.acsp.board.shared
+    session = rc.session_ref if isinstance(rc.session_ref, dict) else {}
+    key = (str(session.get("track") or ""), str(session.get("track_config") or ""))
+    rule = (rc.rules or {}).get("blue") or {}
+    if not key[0] or not (rule.get("room_m") or rule.get("mode") == "corners") or rc.blue_geo_try[0] == key and (rc.blue_geo or time.monotonic() - rc.blue_geo_try[1] < 60):
+        return
+    from app.live import trackshape
+    rc.blue_geo_try = (key, time.monotonic())
+    rc.blue_geo = trackshape.geometry(*key)
 
 
 def refresh_zones(rc) -> None:
