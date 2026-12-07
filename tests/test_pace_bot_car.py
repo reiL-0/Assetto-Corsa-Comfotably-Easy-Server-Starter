@@ -51,3 +51,28 @@ def test_the_bot_asks_for_the_car_the_session_chose(monkeypatch):
         return pb.wanted("http://x", 1)
     assert answer({"pace_source": "bot", "pace_bot_car": "pace_x"}) == "pace_x"
     assert answer({"pace_source": "bot"}) is True and answer({"pace_source": "off", "pace_bot_car": "pace_x"}) is False
+
+
+def test_with_no_slot_for_its_car_the_bot_takes_one_the_server_has(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from test_pace_bot import pb
+    cfg = tmp_path / "instances" / "3" / "cfg"
+    cfg.mkdir(parents=True)
+    (cfg / "server_cfg.ini").write_text("[SERVER]\nCARS=full;free\n")
+    tried = []
+
+    class Driver:
+        def __init__(self, *a, car, tyre, **k):
+            self.car, self.tyre = car, tyre
+
+        def connect(self):
+            tried.append(self.car)
+            if self.car != "free":
+                raise pb.fc.Refused("no slots available")
+            return self
+
+    monkeypatch.setattr(pb.fc, "FakeDriver", Driver)
+    args = SimpleNamespace(host="h", port=1, guid=1, name="n", car="gone", tyre="S", password="", server=3, lines=str(tmp_path / "pace_lines"))
+    d = pb.join(args, "")
+    assert tried == ["gone", "full", "free"] and d.car == "free" and d.tyre == ""
