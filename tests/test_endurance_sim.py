@@ -98,3 +98,83 @@ def test_a_driver_swap_keeps_the_car_its_laps_and_writes_the_stints(tmp_path):
         assert [r["name"] for r in rep[0]["runs"]] == ["Ana", "Beto"], "two drivers, two runs"
     finally:
         rig.close()
+
+
+def test_the_lap_a_swap_loses_is_put_back_on_the_real_acserver(tmp_path, monkeypatch):
+    """The box is before the line and the game of who gets in sends no lap on the way out (here: the fake simply does not): the manager writes it in acServer's memory, and acServer itself
+    tells everybody in the leaderboard of the next lap anybody makes."""
+    import re
+    from types import SimpleNamespace
+
+    from app import lapcredit, supervisor
+
+    rig = Rig(tmp_path, plugin=False, guids=[f"{A};{B}", str(C), str(D)])
+    cfg = rig.dir / "cfg" / "server_cfg.ini"
+    rig.srv.kill(); rig.srv.wait()
+    cfg.write_text(re.sub(r"(?m)^LAPS=\d+", "LAPS=20", cfg.read_text()))
+    rig.restart()
+    monkeypatch.setattr(supervisor, "get", lambda sid: SimpleNamespace(pid=rig.srv.pid, started_at=1.0))
+    monkeypatch.setattr(lapcredit, "WAIT_S", 1.0)
+
+    def _box(d):
+        d.set_speed(0)
+        d.place(10.0, 0.0, 5.0, norm=0.95)
+
+    def _drive(d, a, b):
+        d.set_speed(45)
+        for i in range(21):
+            d.place(100.0 + i, 0.0, 100.0, norm=(a + (b - a) * i / 20) % 1.0)
+            time.sleep(0.12)
+
+    tables = []
+
+    async def run():
+        client = await acsp_mod.connect(7801, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
+        client.board.shared = frozenset({0})
+        client.board.slot_guids = {0: (str(A), str(B))}
+        real = client._apply
+
+        def spy(event):
+            if event["type"] == "lap_completed":
+                tables.append({r["car_id"]: r["laps"] for r in event["leaderboard"]})
+            real(event)
+
+        client._apply = spy
+        try:
+            for _ in range(4):
+                if await _until(lambda: (client.session or {}).get("session_type") == 3, 3):
+                    break
+                client.send(acsp_mod.encode_next_session())
+            assert client.session["session_type"] == 3
+            c = await asyncio.to_thread(_spawn, rig, C, "Carla")
+            a = await asyncio.to_thread(_spawn, rig, A, "Ana")
+            await _until(lambda: time.time() > client.session_t0 + 1, 30)
+            for ms in (3000, 3000):   # two laps counted by the game
+                await asyncio.to_thread(_drive, a, 0.98, 2.02)
+                a.lap(ms)
+                await asyncio.sleep(0.5)
+            await asyncio.to_thread(_drive, a, 0.02, 0.95)
+            _box(a)
+            await asyncio.sleep(1)
+            await asyncio.to_thread(a.disconnect)
+            await asyncio.sleep(1)
+            b = await asyncio.to_thread(_spawn, rig, B, "Beto")
+            _box(b)
+            await asyncio.sleep(1.5)
+            await asyncio.to_thread(_drive, b, 0.95, 1.2)   # over the line: no lap sent
+            await asyncio.to_thread(_drive, b, 0.2, 0.4)
+            await asyncio.to_thread(_drive, c, 0.1, 1.05)
+            c.lap(3000)
+            await asyncio.sleep(1)
+            return client
+        finally:
+            await _stop(client)
+
+    try:
+        client = asyncio.run(run())
+        car = next(d for d in client.board.drivers if d.car_id == 0)
+        assert car.laps == 3, car.laps
+        assert tables[-1][0] == 3, f"the leaderboard acServer itself sends with Carla's lap: {tables}"
+        assert [x["car_id"] for x in client.lap_credits] == [0]
+    finally:
+        rig.close()

@@ -420,6 +420,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._claim_tasks: set[asyncio.Task] = set()
         self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
         self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
+        self.lap_tracker, self.lap_credits = None, []   # the lap a driver swap loses (app/lapcredit.py)
         self._name_sent: dict[int, tuple[int, str]] = {}   # car_id -> (connection, name) of the last HLHNAME: the script asks again every minute, the name is said once
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
         self._raced: set[int] | None = None   # the cars that are in the race (late join)
@@ -489,6 +490,12 @@ class ACSPClient(asyncio.DatagramProtocol):
             t = "connection_closed"
         self.board.apply(event)
         self._record(event)
+        if self.board.shared:
+            from app import lapcredit   # (late: it needs gridtimes, which needs this module)
+            try:
+                lapcredit.on_event(self, event)
+            except Exception:
+                log.exception("lap credit")
         if t in ("new_session", "session_info"):
             if event.get("session_index") is not None and event.get("session_type") is not None:
                 self.session_types[event["session_index"]] = event["session_type"]
@@ -616,6 +623,11 @@ class ACSPClient(asyncio.DatagramProtocol):
             claim_stages(self.server_id, event["filename"])
             from app.racecontrol import claim_pace
             claim_pace(self.server_id, event["filename"])
+            if self.lap_credits:
+                from app import lapcredit
+                from app.racecontrol import _results_dir
+                lapcredit.file(self.server_id, event["filename"], self.lap_credits, _results_dir(self.server_id))
+                self.lap_credits = []
             from app import knockoutlive   # (a stage of the knockout qualifying: its file is written down)
             knockoutlive.on_end(self, event["filename"])
         elif t == "new_connection":

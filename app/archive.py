@@ -129,6 +129,7 @@ def archive(championship_id: int, body: ArchiveIn, sess: SessionDep, user: Curre
             path.unlink(missing_ok=True)
             path.with_suffix(STAGES_SUFFIX).unlink(missing_ok=True)
             path.with_suffix(PACE_SUFFIX).unlink(missing_ok=True)
+            path.with_suffix(".lapcredit").unlink(missing_ok=True)
             deleted += 1
         except OSError as e:
             log.error("could not delete %s of archived league %s: %s", path, championship_id, e)
