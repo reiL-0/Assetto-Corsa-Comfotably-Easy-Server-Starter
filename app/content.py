@@ -347,6 +347,7 @@ def _extract(archive: Path, dest_parent: Path, pack: bool = False, source_url: s
 def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: Path, source_url: str) -> "Installed":
     """Installs ONE unpacked car or track folder (`top`, of kind `found`) into its content folder: cut down to the server pack, checked against rights claims and the plan's
     space under the catalog lock, copied, sealed and recorded. Raises HTTPException / uploadguard.Rejected when that one cannot be installed."""
+    rstage = None  # what app/lineheight.py needs to put the lines on the road, after the install
     stage = None   # the pace bot's copy of the track's AI lines: made before the cut, kept only if the track is installed
     kstage = None  # the .kn5 of layouts without a good map.png, copied before the cut: drawn into a map after the install (app/kn5map.py)
     layouts = []
@@ -368,7 +369,7 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                     stage = Path(tempfile.mkdtemp(dir=_scratch()))
                     pitentry.stage_lines(top, stage)
                     from app import lineheight
-                    lineheight.snap(top, stage)   # (the heights of the road, while the .kn5 are there)
+                    rstage = lineheight.set_aside(top, stage, _scratch())   # (before the cut: the road of the .kn5 is read after the install)
                     boxes = pitentry.boxes_of(top)   # (before the cut)
                     layouts = pitentry.report(top)   # (last: a failure here must not skip the entry or the lines)
                 except Exception:
@@ -408,11 +409,18 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
                         old.unlink()
             if kind == "car" and (top / "data.acd").is_file():   # a new version of the physics replaces the old one: no stale loose `data/` beside the new data.acd (after the copy, so a failed copy never leaves a car without physics); skins still merge
                 shutil.rmtree(dest_parent / root / "data", ignore_errors=True)
+            if dest_parent == _tracks_dir():
+                from app import lineheight
+                lineheight.forget(root)
             if stage is not None:
                 try:
                     from app import pitentry
                     pitentry.commit_lines(stage, root)   # (the track is installed: now the lines of the pace bot are the new ones)
                     pitentry.commit_boxes(boxes, root)
+                    if rstage is not None:
+                        from app import lineheight
+                        lineheight.start(rstage, root)   # (in the background; the folder is deleted when it ends)
+                        rstage = None
                 except Exception:
                     import logging
                     logging.getLogger("acmanager.content").exception("the pace lines of an uploaded track could not be kept; the upload goes on")
@@ -434,6 +442,8 @@ def _install_one(top: Path, found: str | None, asked: str | None, dest_parent: P
     finally:
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
+        if rstage is not None:
+            shutil.rmtree(rstage, ignore_errors=True)
         if kstage is not None:   # (the install failed: nothing to draw)
             shutil.rmtree(kstage, ignore_errors=True)
 
