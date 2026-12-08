@@ -1,7 +1,7 @@
 """Puts the pace bot's AI lines on the asphalt, when a track is uploaded (its .kn5 are still there).
 
 The game draws a remote car as far from the road as the height it is sent says (it casts a ray down from it), and the pace bot sends the height of the line. A line is not always at the height of
-the road it belongs to (fn_spa: its fast lane 0.33 m UNDER the asphalt, its pit lane 0.42 m over it), so every point gets `road + RIDE`, the road being the driveable meshes of the .kn5.
+the road it belongs to (fn_spa: its fast lane 0.33 m UNDER the asphalt, its pit lane 0.42 m over it), so every point gets `road + RIDE`, the road being the physical meshes of the .kn5.
 `snap(track, stage)` runs `python -m app.lineheight` as a child with the memory / CPU / time limits of app/kn5map.py (the .kn5 is an uploaded binary): whatever goes wrong, the staged lines stay as they came.
 """
 
@@ -25,9 +25,10 @@ log = logging.getLogger("acm.lineheight")
 RIDE = 0.29        # metres from the road to the point a car sends (measured on a good line; 0.27 - 0.30)
 NEAR = 3.0         # a surface further than this above or below the line is another road (a bridge, a tunnel)
 COVER = 0.9        # of the points of a line must have road under them, else the line is not touched and the bot is not offered
+GAME_KEYS = ("ROAD", "KERB")   # surfaces of the game itself (system/data/surfaces.ini)
 CELL = 8.0
 MAX_CELLS = 400    # a triangle over more cells than this is no road
-TIMEOUT_S = 60
+TIMEOUT_S = 90
 
 
 def _ground(tris):
@@ -83,25 +84,25 @@ def raised(blob: bytes, ground, closed: bool) -> bytes | None:
 
 def work(track: Path, stage: Path) -> None:
     """(in the child) every staged layout that has its pair of lines and a model that can be read."""
-    read: dict = {}
     for d in sorted(stage.iterdir()):
         if not all((d / f).is_file() for f in pitentry.LINES):
             continue
         layout = track if d.name == "-" else track / d.name
         ini = track / ("models.ini" if d.name == "-" else f"models_{d.name}.ini")
         try:
-            keys = kn5map.surface_keys(layout / "data" / "surfaces.ini")
             mods = kn5map.models(ini) if ini.is_file() else [(f"{track.name}.kn5", (0.0, 0.0, 0.0))]
-            tris, budget = array("f"), [kn5map.MAX_TRIS]
-            for name, off in list(dict.fromkeys(mods))[:pitentry.MAX_MODELS]:
-                if keys and (track / name).is_file():
-                    key = (name, off, keys)
-                    if key not in read:
-                        read.clear()   # (one layout's worth at a time)
-                        read[key] = kn5map.read_triangles(track / name, keys, off, budget, heights=True)
-                    tris.extend(read[key])
-            ground = _ground(tris)
-            new = [raised((d / f).read_bytes(), ground, closed=f == "fast_lane.ai") for f in pitentry.LINES]
+            mods = [(name, off) for name, off in list(dict.fromkeys(mods))[:pitentry.MAX_MODELS] if (track / name).is_file()]
+            # First where it is raced (what the track declares, plus the game's own surfaces, which a track may use without declaring them); a custom track that names its road otherwise: any physical mesh
+            # (a number in front of its name), which is what the game's ray hits.
+            new = [None] * len(pitentry.LINES)
+            for keys in (kn5map.surface_keys(layout / "data" / "surfaces.ini") + GAME_KEYS, ("",)):
+                tris, budget = array("f"), [kn5map.MAX_TRIS]
+                for name, off in mods:
+                    kn5map.read_triangles(track / name, keys, off, budget, tris, heights=True)
+                ground = _ground(tris)
+                new = [done or raised((d / f).read_bytes(), ground, closed=f == "fast_lane.ai") for f, done in zip(pitentry.LINES, new)]   # (a line that came out well is not worked out again over other meshes)
+                if None not in new:
+                    break
             if None in new:
                 raise ValueError("the road of the .kn5 is not under the lines")
             for f, blob in zip(pitentry.LINES, new):
