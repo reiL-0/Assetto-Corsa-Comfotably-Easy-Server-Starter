@@ -777,7 +777,8 @@ def _http():
 
 async def apply_to_server(sess: SessionDep, s: Server, body: SessionIn, held: bool = False) -> AppliedOut:
     with _http():
-        result = await server_service.apply(sess, s, body, held)
+        from app import hotleague   # late: league imports the session schemas
+        result = await hotleague.apply(sess, s, body, held)
     if result.start_error:   # same status as ever; the message now says the configuration WAS saved
         raise HTTPException(result.start_error.status, "configuración guardada, arranque fallido: " + result.start_error.detail)
     return AppliedOut(**_out(s).model_dump(), restarted=result.restarted)
@@ -791,7 +792,11 @@ async def apply_session(server_id: int, body: SessionIn, sess: SessionDep) -> Ap
 
 @router.post("/{server_id}/start")
 async def start_server(server_id: int, sess: SessionDep) -> dict:
+    from app import hotleague
+    s = _get(sess, server_id)
     with _http():
+        if not ((inst := supervisor.get(server_id)) and inst.running) and await hotleague.start(sess, s):
+            return {"running": True, "pid": supervisor.get(server_id).pid}
         return await server_service.start(sess, server_id)
 
 
@@ -804,4 +809,6 @@ async def stop_server(server_id: int, sess: SessionDep, force: bool = False) -> 
             return {"running": True, "stopping_after_result": True}   # the field is still finishing: it stops by itself once the result is written
         raise HTTPException(409, "the race result is not saved yet and nothing is closing the race: stop with ?force=true to lose it")
     await server_service.stop(server_id)
+    from app import hotleague
+    hotleague.close(sess, server_id)
     return {"running": False}

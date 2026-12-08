@@ -116,7 +116,7 @@ def _refuse_racing_rule_edit(sess: SessionDep, championship_id: int) -> None:
     from app import supervisor
     servers = {server.id for server in sess.exec(select(Server))
                if (server.session or {}).get("rulebook_league_id") == championship_id}
-    for schedule in sess.exec(select(Schedule).where(Schedule.state == "running")):
+    for schedule in sess.exec(select(Schedule).where(Schedule.state.in_(("running", "hot")))):
         event = sess.get(Event, schedule.event_id)
         if event and event.league_id == championship_id:
             servers.add(schedule.server_id)
