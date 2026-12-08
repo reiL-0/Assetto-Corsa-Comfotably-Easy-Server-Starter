@@ -174,10 +174,20 @@ def facade_cars(s: Server, guid: str = "") -> dict:
     server without pickup (every locked league event) as «Wait for the next booking», with Join disabled, unless one slot comes back booked for the player."""
     if plan := _preview(s):
         s = _preview_server(s, plan)
-    return {"Cars": [{"Model": e.get("MODEL", ""), "Skin": e.get("SKIN", ""), "DriverName": e.get("DRIVERNAME", ""), "DriverTeam": e.get("TEAM", ""),
+    return swap_view(s, guid, {"Cars": [{"Model": e.get("MODEL", ""), "Skin": e.get("SKIN", ""), "DriverName": e.get("DRIVERNAME", ""), "DriverTeam": e.get("TEAM", ""),
                       "DriverNation": "", "IsConnected": False, "IsRequestedGUID": bool(guid) and guid in str(e.get("GUID", "")).split(";"),
                       "IsEntryList": True}   # acServer says True for every slot of the entry list, named or not
-                     for e in s.entry_list]}
+                     for e in s.entry_list]})
+
+
+def swap_view(s: Server, guid: str, body: dict) -> dict:
+    """/JSON|<guid> for a driver of a SHARED car (a slot whose GUID is «a;b»): only his own slot(s) count as entry list, and none comes back as booked for him. So Content Manager says the car
+    is not available while his teammate sits in it, offers to wait for it, and joins when it is free (its auto-join never fires for a «booked» player). Anyone else, and every server WITHOUT pickup (there a slot not booked disables Join), gets the answer as it was."""
+    entries, cars = s.entry_list or [], body.get("Cars") or []
+    mine = {i for i, e in enumerate(entries) if ";" in str(e.get("GUID", "")) and guid in str(e.get("GUID", "")).split(";")}
+    if not int((s.config.get("SERVER") or {}).get("PICKUP_MODE_ENABLED", 0)) or not guid or not mine or len(cars) != len(entries) or any(cars[i].get("Model") != entries[i].get("MODEL") for i in mine):   # (not the list acServer is running: do not touch it)
+        return body
+    return {**body, "Cars": [{**c, "IsRequestedGUID": False} if i in mine else {**c, "IsEntryList": False} for i, c in enumerate(cars)]}
 
 
 def _abort(writer: asyncio.StreamWriter) -> None:
@@ -347,6 +357,11 @@ def _http_handler(server_id: int, ac_seen):
                             sequence_view(s, info, _session_count(inst))
                             data = _dump(lobby_info(s, info)).encode()
                         except ValueError:
+                            pass
+                    elif data and (guid := unquote(path.partition("?")[0]).partition("|")[2]):
+                        try:
+                            data = _dump(swap_view(s, guid, json.loads(data))).encode()
+                        except (ValueError, AttributeError):
                             pass
                 else:
                     if path.startswith("/INFO"):

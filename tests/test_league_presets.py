@@ -372,8 +372,9 @@ def test_an_endurance_event_shares_cars_by_team_and_pools_its_spectators():
         ev = Event(title="E1", league_id=lid, data={"name": "e1", "track": "spa", "cars": ["bmw"], "team_cars": True, "spectator_slots": 1})
         plain = Event(title="R1", league_id=lid, data={"name": "r1", "track": "spa", "cars": ["bmw"]})
         s.add(ev); s.add(plain); s.commit()
-        got = session_for(s, ev, time.time()).entries
-        before = session_for(s, plain, time.time()).entries
+        shared, alone = session_for(s, ev, time.time()), session_for(s, plain, time.time())
+        got, before = shared.entries, alone.entries
+    assert shared.pickup and shared.locked and not alone.pickup   # (a shared car: pickup, so Content Manager can wait for it)
     assert [(e.team, e.spectator, sorted(e.guid.split(";"))) for e in got] == [
         ("Rojo", False, sorted([A, B])), ("Azul", False, ["76561198000000021"]), ("", True, ["76561198000000098", "76561198000000099"])]   # (the roster comes by name)
     assert len(before) == 5   # the same roster without the switches: one slot per driver, as it always was

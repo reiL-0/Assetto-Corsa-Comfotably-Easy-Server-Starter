@@ -194,7 +194,7 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
         snapshot.detectors.drs = DrsRule.model_validate(ev.data["drs_rule"])
     apply_off(snapshot, s.cuts_off, s.drs_off)   # (the result is counted under `_event_rules`, which says the same)
     revision = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
-    return s.model_copy(update={"rulebook_revision": revision, "rulebook_league_id": c.id, "rulebook_event_id": ev.id, "rulebook_snapshot": snapshot, "entries": entries, "locked": True, "pickup": False, "cars": cars})
+    return s.model_copy(update={"rulebook_revision": revision, "rulebook_league_id": c.id, "rulebook_event_id": ev.id, "rulebook_snapshot": snapshot, "entries": entries, "locked": True, "pickup": any(";" in e.guid and not e.spectator for e in entries), "cars": cars})   # (a shared car needs pickup: Content Manager only waits for a car there, and without it acServer sits a second driver in the SAME slot)
 
 
 def active_suspensions(sess: Session, championship_id: int, kinds: tuple[str, ...], at: float, guid: str | None = None) -> list[LeagueSuspension]:
