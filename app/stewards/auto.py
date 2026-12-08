@@ -80,7 +80,8 @@ def _cuts_per_driver(parsed: dict, racing: set[str]) -> list[dict]:
     cuts: dict[str, int] = {}
     for lap in parsed["laps"]:
         if lap["driver_guid"] and (lap["lap_time_ms"] or 0) > 0:   # a lap with no time is an unfinished one
-            cuts[lap["driver_guid"]] = cuts.get(lap["driver_guid"], 0) + (lap["cuts"] or 0)
+            g = (parsed.get("team") or {}).get(lap["driver_guid"], lap["driver_guid"])
+            cuts[g] = cuts.get(g, 0) + (lap["cuts"] or 0)
     names = {e["driver_guid"]: e["driver_name"] for e in parsed["classification"]}
     return [{"driver_guid": g, "driver_name": names.get(g) or g, "cuts": n} for g, n in cuts.items() if g in racing]
 
@@ -100,6 +101,12 @@ def ladder_drafts(parsed: dict, rule: CutRule, racing: set[str], cap: int) -> li
     return out
 
 
+def _racing(parsed: dict, out: frozenset[str] | set[str] = frozenset()) -> set[str]:
+    """Who is in this result: every row's driver and, of a shared car, all its drivers (a due of the one not on the row is the car's, not expired)."""
+    rows = {e["driver_guid"] for e in parsed["classification"]} - out   # (a row that is out takes the car's other drivers with it)
+    return rows | {g for g, row in (parsed.get("team") or {}).items() if row in rows}
+
+
 def give_back_penalties(sess: Session, c: Championship, server_id: int, filename: str, parsed: dict, finished_at: float, since: float) -> int:
     """The time penalties of the advantage gained off the track (app/live/giveback.py): every `GiveBackDue` of this server that fell due while this schedule ran (`since`, its start, up to the end of this Race) and is
     still due becomes a time `Penalty` on this result, once (`auto_key` = giveback:<id>), with its original seconds limited by the applied cap when automatic; director sanctions retain their value and author. A due of a driver who is not in the result is `expired`: that race is over,
@@ -107,7 +114,7 @@ def give_back_penalties(sess: Session, c: Championship, server_id: int, filename
     rb = _applied_rules(sess, c, server_id, filename)
     if parsed["type"] != "Race" or not rb.detectors.give_back.enabled or sess.get(ResultClose, (server_id, filename)):
         return 0
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     made = 0
     for due in sess.exec(select(GiveBackDue).where(GiveBackDue.server_id == server_id, GiveBackDue.state == "due", GiveBackDue.ts >= since, GiveBackDue.ts <= finished_at).order_by(GiveBackDue.ts)).all():
         if due.driver_guid not in racing:
@@ -138,14 +145,14 @@ def neutral_penalties(sess: Session, c: Championship, server_id: int, filename: 
     rb = _applied_rules(sess, c, server_id, filename)
     if parsed["type"] != "Race" or sess.get(ResultClose, (server_id, filename)):
         return 0
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     by_driver: dict[str, list[NeutralDue]] = {}
     for due in sess.exec(select(NeutralDue).where(NeutralDue.server_id == server_id, NeutralDue.state == "due", NeutralDue.ts >= since, NeutralDue.ts <= finished_at).order_by(NeutralDue.ts)).all():
         if due.driver_guid not in racing:
             due.state = "expired"
             sess.add(due)
             continue
-        by_driver.setdefault(due.driver_guid, []).append(due)
+        by_driver.setdefault((parsed.get("team") or {}).get(due.driver_guid, due.driver_guid), []).append(due)
     made = 0
     for guid, dues in by_driver.items():
         total = sum(d.seconds for d in dues)
@@ -167,7 +174,7 @@ def cut_notices(sess: Session, c: Championship, server_id: int, filename: str, p
     rule = rb.detectors.cuts
     if parsed["type"] != "Race" or not rule or sess.get(ResultClose, (server_id, filename)):
         return 0
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     made = 0
     for d in cut_drafts(parsed, rule, racing):
         if sess.exec(select(Notice.id).where(Notice.server_id == server_id, Notice.filename == filename, Notice.driver_guid == d["driver_guid"], Notice.kind == "cuts")).first():
@@ -224,7 +231,7 @@ def flag_penalties(sess: Session, c: Championship, server_id: int, filename: str
         return 0
     from app.live.racecontrol import pending_flag_dues, pending_flag_served
     stage_flag_dues(sess, [r for r in pending_flag_dues() if r["server_id"] == server_id], {k for k in pending_flag_served() if k[0] == server_id})   # (the last ones, even if the monitor has not written them yet)
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     made = 0
     for due in sess.exec(select(FlagDue).where(FlagDue.server_id == server_id, FlagDue.state.in_(("due", "served")), FlagDue.ts >= since, FlagDue.ts <= finished_at).order_by(FlagDue.ts)).all():
         if due.driver_guid not in racing:
@@ -256,7 +263,7 @@ def drs_penalties(sess: Session, c: Championship, server_id: int, filename: str,
         return 0
     from app.live.racecontrol import pending_drs_dues, pending_drs_served
     stage_drs_dues(sess, [r for r in pending_drs_dues() if r["server_id"] == server_id], {k for k in pending_drs_served() if k[0] == server_id})   # (the last offences, even if the monitor has not written them yet)
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     made = 0
     for due in sess.exec(select(DrsDue).where(DrsDue.server_id == server_id, DrsDue.state.in_(("due", "served")), DrsDue.ts >= since, DrsDue.ts <= finished_at).order_by(DrsDue.ts)).all():
         if due.driver_guid not in racing:
@@ -286,7 +293,7 @@ def cut_penalties(sess: Session, c: Championship, server_id: int, filename: str,
     # Include the last lap even if the monitor has not persisted its queue yet.
     from app.live.racecontrol import pending_cut_dues, pending_cut_served
     stage_cut_dues(sess, [r for r in pending_cut_dues() if r["server_id"] == server_id], {k for k in pending_cut_served() if k[0] == server_id})
-    racing = {e["driver_guid"] for e in parsed["classification"]} - non_racing_for(sess, server_id, filename)
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
     made = 0
     for due in sess.exec(select(CutDue).where(CutDue.server_id == server_id, CutDue.state == "due", CutDue.ts >= since, CutDue.ts <= finished_at).order_by(CutDue.ts, CutDue.round)).all():
         if due.driver_guid not in racing:

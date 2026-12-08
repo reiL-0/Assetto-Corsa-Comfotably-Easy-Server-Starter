@@ -186,6 +186,7 @@ class RaceControl:
         self._audit_state = None
         self._audit_last_status = -1e9
         self._audit_gate = None
+        self._seats: dict[int, str] = {}   # car -> the last driver seen in it
         self.audit_guids = {}
         self.audit_revision = None
         self.flag, self.pace_kmh = "green", None
@@ -2273,6 +2274,36 @@ class RaceControl:
                 self.giveback.report(car, now, ms, lap, spline)
                 self.audit("give_back_excursion", car=car, ms=ms, lap=lap, spline=spline, executed=True)
 
+    def _seat(self, car: int, guid: str) -> None:
+        """`guid` is in `car`. In a shared car the sanctions are the CAR's: what the previous driver carried (offences, conduct, flags, cuts) moves to who sits in it now. Under the lock."""
+        old, self._seats[car] = self._seats.get(car), guid
+        if car not in self.shared_cars or not old or old == guid:
+            return
+        for book in (self.conduct, self.black, self.meatball, self.cuts_totals, self.cuts_emitted, self.cuts_at):
+            if old in book:
+                book[guid] = book.pop(old)
+        for key in [k for k in self.flag_count if k[0] == old]:
+            self.flag_count[(guid, key[1])] = self.flag_count.pop(key)
+        if old in self.bw_shown:
+            self.bw_shown.remove(old)
+            self.bw_shown.add(guid)
+        if old in self.disqualified:   # (stays on the old one too: neither comes back in that car)
+            self.disqualified.add(guid)
+        if self.cuts_owners.get(car) == old:
+            self.cuts_owners[car] = guid
+
+    @property
+    def audit_guids(self) -> dict:
+        return self._audit_guids
+
+    @audit_guids.setter
+    def audit_guids(self, guids: dict) -> None:
+        with _lock:
+            self._audit_guids = guids
+            for car, guid in guids.items():
+                if guid:
+                    self._seat(car, str(guid))
+
     def add_cuts(self, car: int, n: int, from_client: bool, rule: dict | None = None, driver_guid: str = "") -> None:
         """CSP excursions count live; practice/qualifying return before race ladder reconciliation."""
         with _lock:
@@ -2282,6 +2313,7 @@ class RaceControl:
             if session.get("session_type") not in (1, 2, RACE_TYPE) or (self.server_id and cuts_off_peek(self.server_id, session.get("session_type"))):   # (a session that has the cuts off counts none)
                 return
             if driver_guid:
+                self._seat(car, driver_guid)
                 client, server = self.cuts_totals.get(driver_guid, (0, 0))
                 if rule and rule.get("ladder") and self.cuts_owners.get(car) in (None, driver_guid):
                     # Recover counts received before identity/rules were available.

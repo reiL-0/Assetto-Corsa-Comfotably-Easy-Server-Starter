@@ -124,18 +124,21 @@ def _finish_cut(path: Path, laps: list[dict]) -> tuple[int, set[str] | None] | N
     return min(stamps), present
 
 
-def _cut_after_finish(data: dict, classification: list[dict], cut: int, present: set[str] | None = None) -> None:
+def _cut_after_finish(data: dict, classification: list[dict], cut: int, present: set[str] | None = None, team: dict[str, str] | None = None) -> None:
     """Each car's race ends at its first lap completed at or after `cut`: the laps after it are dropped and the classification is recomputed on the rest (laps, then finish crossing order).
     A driver who joined after the flag is not in the race: not connected at the flag AND no lap closed before it (one who left earlier after racing is a retirement and stays) -> his row and laps go."""
+    team = team or {}
+    car = lambda g: team.get(g, g)
     if present is not None:
-        raced = {lap.get("DriverGuid") for lap in data.get("Laps", []) if (lap.get("Timestamp") or 0) < cut}
+        present = {car(g) for g in present}
+        raced = {car(lap.get("DriverGuid")) for lap in data.get("Laps", []) if (lap.get("Timestamp") or 0) < cut}
         late = {e["driver_guid"] for e in classification if e["driver_guid"] and e["driver_guid"] not in present and e["driver_guid"] not in raced}
         classification[:] = [e for e in classification if e["driver_guid"] not in late]
-        data["Laps"] = [lap for lap in data.get("Laps", []) if lap.get("DriverGuid") not in late]
+        data["Laps"] = [lap for lap in data.get("Laps", []) if car(lap.get("DriverGuid")) not in late]
     kept: dict[str, list[dict]] = defaultdict(list)
     done: set[str] = set()
     for lap in data.get("Laps", []):
-        g = lap.get("DriverGuid")
+        g = car(lap.get("DriverGuid"))
         if not g:
             kept[""].append(lap)   # (no GUID: nobody to follow, left as written)
         elif g not in done:
@@ -235,6 +238,9 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
     # Drop only the phantom row when the same name has a real Steam ID with recorded laps.
     driven = {lap.get("DriverGuid") for lap in data.get("Laps", []) if (lap.get("LapTime") or 0) > 0}
     rejoined = {(r.get("DriverName"), r.get("CarModel")) for r in rows if r.get("DriverGuid") in driven and str(r.get("DriverGuid", "")).isdigit()}
+    # A shared car (endurance, `GuidsList`) is ONE row: {each of its drivers: the Steam ID on that row}. Laps, cuts and penalties are the car's.
+    shared = {c.get("CarId"): c["Driver"]["GuidsList"] for c in data.get("Cars", []) if len((c.get("Driver") or {}).get("GuidsList") or []) > 1}
+    team = {g: r["DriverGuid"] for r in rows if r.get("DriverGuid") in shared.get(r.get("CarId"), ()) for g in shared[r["CarId"]] if g}
     classification = []
     for r in rows:
         if r.get("DriverGuid") == PLACEHOLDER_GUID and (r.get("DriverName"), r.get("CarModel")) in rejoined and not any(
@@ -274,7 +280,7 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
     if session_type == "Qualify" and data.get("Laps") and any("Cuts" in lap for lap in data["Laps"]):
         clean: dict[str, int] = {}
         for lap in data.get("Laps", []):
-            guid, ms = lap.get("DriverGuid"), lap.get("LapTime")
+            guid, ms = team.get(lap.get("DriverGuid"), lap.get("DriverGuid")), lap.get("LapTime")
             if guid and ms and 0 < ms < NO_LAP_MS and lap.get("Cuts", 0) == 0:
                 clean[guid] = min(clean.get(guid, ms), ms)
         for e in classification:
@@ -285,7 +291,7 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
 
     cut = _finish_cut(path, data.get("Laps", [])) if is_race else None
     if cut is not None:
-        _cut_after_finish(data, classification, *cut)
+        _cut_after_finish(data, classification, *cut, team=team)
 
     gap_key = "total_time_ms" if is_race else "best_lap_ms"
     leader_value = classification[0][gap_key] if classification else None
@@ -313,6 +319,7 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
         "track_config": data.get("TrackConfig"),
         "name": data.get("Name"),
         "classification": classification,
+        "team": team,
         "laps": laps,
         "stages": read_stages(path) if is_race else [],
     }
@@ -368,12 +375,13 @@ def apply_penalties(parsed: dict, penalties: list[Penalty], non_racing: frozense
     change, carried in `points_penalty` for the championship; grid -> only changes `grid`, the order for the next race.
     With time penalties the re-sort is laps desc, then total time; a driver with no finish time (TotalTime 0) goes behind everybody who has one at the same laps."""
     race = parsed["type"] == "Race"
-    laps = Counter(lap["driver_guid"] for lap in parsed["laps"] if (lap.get("lap_time_ms") or 0) > 0)
+    team = parsed.get("team") or {}
+    laps = Counter(team.get(lap["driver_guid"], lap["driver_guid"]) for lap in parsed["laps"] if (lap.get("lap_time_ms") or 0) > 0)
     by_guid: dict[str, list[Penalty]] = defaultdict(list)
     for p in penalties:
         if p.dismissed:
             continue
-        by_guid[p.driver_guid].append(p)
+        by_guid[team.get(p.driver_guid, p.driver_guid)].append(p)
 
     cls = [dict(e) for e in parsed["classification"]]
     for e in cls:
