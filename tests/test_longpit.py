@@ -5,7 +5,7 @@ from app import longpit
 
 
 def _client(rule=60, session=3):
-    return SimpleNamespace(endurance_rules={"long_pit_s": rule}, session={"session_type": session}, session_t0=100.0, board=SimpleNamespace(shared={0}), long_pit={}, server_id=1)
+    return SimpleNamespace(endurance_rules={"long_pit_s": rule}, session={"session_type": session}, session_t0=100.0, board=SimpleNamespace(shared={0}, slot_guids={0: ("a", "b")}), long_pit={}, server_id=1, cars={})
 
 
 def ev(c, t, now, car=0, **kw):
@@ -63,3 +63,19 @@ def test_driving_off_the_box_early_is_one_sanction_and_a_teleport_back_is_none(m
 def test_the_sanction_goes_to_the_flag_ledger():
     from app.stewards.auto import FLAG_REASONS
     assert "long_pit" in FLAG_REASONS
+
+
+def test_casters_and_the_pace_car_are_left_alone(monkeypatch):
+    from app import endurance, gridtimes
+    session = {"spectator_slots": 1, "endurance": {"long_pit_s": 60}, "entries": [{"spectator": True}, {}]}
+    assert endurance.rules_of(session)["spectator_cars"] == [0]
+    c = _client()
+    c.endurance_rules = endurance.rules_of(session)
+    ev(c, "connection_closed", 200.0)
+    ev(c, "new_connection", 210.0)
+    assert longpit.view(c, 211.0) is None, "a caster's slot is shared too, but nobody swaps there"
+    c = _client()
+    monkeypatch.setattr(gridtimes, "pace_guid", lambda sid: "b")
+    ev(c, "connection_closed", 200.0)
+    ev(c, "new_connection", 210.0)
+    assert longpit.view(c, 211.0) is None, "the pace car"
