@@ -219,7 +219,7 @@ def stage_flag_dues(sess: Session, rows: list[dict], served: set[tuple] = frozen
 
 
 FLAG_REASONS = {"blue": "No cedió el paso a la bandera azul", "grid": "Se detuvo fuera de su cajón de parrilla en la salida", "yellow": "Adelantó bajo bandera amarilla", "black": "Ignoró la bandera negra", "mandatory_pit": "No hizo la parada obligatoria",
-                "meatball": "Disco naranja: no entró a reparar, drive-through sin cumplir", "neutral_dt": "VSC / FCY: drive-through sin cumplir"}
+                "meatball": "Disco naranja: no entró a reparar, drive-through sin cumplir", "neutral_dt": "VSC / FCY: drive-through sin cumplir", "long_pit": "Salió antes de cumplir el long pit, drive-through sin cumplir"}
 
 
 def flag_penalties(sess: Session, c: Championship, server_id: int, filename: str, parsed: dict, finished_at: float, since: float) -> int:
