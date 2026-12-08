@@ -233,6 +233,8 @@ class SessionIn(BaseModel):
     variant: str = Field(default="", max_length=32)   # which variant folder («oval», «road»...) every car FAMILY of this session runs (app/carfamilies.py); one for the whole session. Ignored by cars that are not families
     category: str = Field(default="", max_length=64)  # applied event category for neutralization
     rulebook_revision: str | None = None  # SHA-256 of the applied document
+    hot_league_id: int | None = None   # a league session loaded by hand, not scheduled (app/hotleague.py)
+    hot_practice: bool = False          # ...its results are listed in the league without points, and the entry list stays open
     rulebook_league_id: int | None = None
     rulebook_event_id: int | None = None  # binds the snapshot to the scheduled event's results
     rulebook_snapshot: Rulebook | None = None  # versioned copy saved with the applied session

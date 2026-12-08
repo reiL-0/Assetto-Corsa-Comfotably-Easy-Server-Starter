@@ -142,7 +142,7 @@ def remove_member(championship_id: int, guid: str, sess: SessionDep) -> None:
 def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> SessionIn:
     """The event's session as it must be loaded at `at` (unix s): for a league event, the roster's eligible drivers as a locked
     entry list; for any other event, the saved session untouched. 409 when nobody is eligible or the roster does not fit."""
-    s = SessionIn(**{k: v for k, v in ev.data.items() if k not in ("cuts_rule", "drs_rule")})
+    s = SessionIn(**{k: v for k, v in ev.data.items() if k not in ("cuts_rule", "drs_rule", "hot_league_id", "hot_practice")})   # (an event has its own league)
     from app.rulebook import CutRule, DrsRule
     c = sess.get(Championship, ev.league_id) if ev.league_id else None
     if not c:
@@ -207,7 +207,7 @@ def active_suspensions(sess: Session, championship_id: int, kinds: tuple[str, ..
 def qualy_banned(server_id: int, guid: str) -> bool:
     """Is this driver kept from qualifying on this server right now? The server must be running a league event (its schedule is running)."""
     with Session(engine) as s:
-        sc = s.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state == "running")).first()
+        sc = s.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state.in_(("running", "hot")))).first()
         ev = s.get(Event, sc.event_id) if sc else None
         return bool(ev and ev.league_id and active_suspensions(s, ev.league_id, ("qualy",), time.time(), guid))
 
@@ -238,7 +238,7 @@ def rulebook_overrides(rb) -> list[str]:
 
 def running_league_overrides(sess: Session, server_id: int) -> dict | None:
     """{league, sections}: the league whose event runs on this server now and the sections of its rulebook that override the server's; None when no league event runs here."""
-    sc = sess.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state == "running")).first()
+    sc = sess.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state.in_(("running", "hot")))).first()
     ev = sess.get(Event, sc.event_id) if sc else None
     c = sess.get(Championship, ev.league_id) if ev and ev.league_id else None
     rb = _applied_rulebook(sess, server_id, c, ev) if c else None
@@ -326,7 +326,7 @@ def effective_rules(server_id: int) -> dict:
         if hit and time.time() - hit[0] < CUT_RULE_TTL:
             return hit[1]
         with Session(engine) as s:
-            sc = s.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state == "running")).first()
+            sc = s.exec(select(Schedule).where(Schedule.server_id == server_id, Schedule.state.in_(("running", "hot")))).first()
             ev = s.get(Event, sc.event_id) if sc else None
             c = s.get(Championship, ev.league_id) if ev and ev.league_id else None
             rb = _applied_rulebook(s, server_id, c, ev)

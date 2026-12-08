@@ -100,7 +100,7 @@ def list_schedules(sess: SessionDep) -> list[ScheduleOut]:
     """Pending ones first (soonest on top), then the 10 most recent finished ones."""
     rows = sess.exec(select(Schedule).order_by(Schedule.start_at)).all()
     pending = [r for r in rows if r.state in ("pending", "running")]
-    done = [r for r in rows if r.state not in ("pending", "running")][-10:]
+    done = [r for r in rows if r.state not in ("pending", "running", "hot", "hotdone")][-10:]
     return [_out(sess, r) for r in pending + done[::-1]]
 
 
@@ -230,6 +230,8 @@ async def _load_once(sess: Session, sc: Schedule, ev: Event, srv: Server) -> boo
         sc.loaded = True
         sess.add(sc)
         sess.commit()
+        from app import hotleague
+        hotleague.close(sess, srv.id)   # (a scheduled event took the server)
         return True
 
 
@@ -283,10 +285,14 @@ async def tick(now: float | None = None) -> None:
                 await _tick_running(sc, ev, srv, now)
             sess.add(sc)
             sess.commit()
-        for sc in sess.exec(select(Schedule).where(Schedule.state.in_(("running", "done")), Schedule.start_at > now - 2 * 86400)).all():
+        hot = sess.exec(select(Schedule).where(Schedule.state.in_(("hot", "hotdone")))).all()
+        scheduled = sess.exec(select(Schedule).where(Schedule.state.in_(("running", "done")), Schedule.start_at > now - 2 * 86400)).all()
+        windows = [(sc, min([end_at(sc) + END_GRACE, *(h.start_at for h in hot if h.server_id == sc.server_id and h.start_at > sc.start_at)])) for sc in scheduled]   # (what is loaded by hand afterwards is not this event's)
+        windows += [(h, now if h.state == "hot" else float(h.result)) for h in hot if h.state == "hot" or float(h.result) > now - 2 * 86400]
+        for sc, until in windows:
             ev = sess.get(Event, sc.event_id)   # a league event's Race result counts for its league, whatever the event's calendar status
             if ev and (ev.league_id or ev.count_only_league_id):
-                league.count_results(sess, sc, ev, end_at(sc) + END_GRACE)
+                league.count_results(sess, sc, ev, until)
 
 
 def _result_s(srv: Server) -> int:
