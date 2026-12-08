@@ -20,6 +20,13 @@ def slot_teams(entry_list: list[dict] | None) -> dict[int, str]:
     return {i: t for i in slot_guids(entry_list) if (t := str(entry_list[i].get("TEAM") or "").strip())}
 
 
+def rules_of(session: dict | None) -> dict | None:
+    """The rules as the live client reads them: `Server.session["endurance"]` plus the slots of the casters (shared among them, but nobody swaps there)."""
+    session = active(session)
+    rules = session.get("endurance")
+    return {**rules, "spectator_cars": [i for i, e in enumerate(session.get("entries") or ()) if e.get("spectator")]} if rules else rules
+
+
 def hub_view(session: dict | None, shared: frozenset[int]) -> dict:
     """What the drivers' scripts need: the shared cars (they say who is driving and what the car has left) and, in an endurance with spectator slots, the cars that do not move."""
     session = active(session)
@@ -35,7 +42,7 @@ def load(server_id: int) -> tuple[dict[int, tuple[str, ...]], dict | None, dict[
     from app.models import Server
     with Session(engine) as s:
         srv = s.get(Server, server_id)
-        return (slot_guids(srv.entry_list), active(srv.session).get("endurance"), slot_teams(srv.entry_list)) if srv else ({}, None, {})
+        return (slot_guids(srv.entry_list), rules_of(srv.session), slot_teams(srv.entry_list)) if srv else ({}, None, {})
 
 
 def active(session: dict | None) -> dict:

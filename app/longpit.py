@@ -17,9 +17,10 @@ def on_event(client, event: dict, now: float | None = None) -> None:
     if t == "new_session":
         client.long_pit = {}
         return
-    rule = (client.endurance_rules or {}).get("long_pit_s", 0)
+    rules = client.endurance_rules or {}
+    rule = rules.get("long_pit_s", 0)
     car_id = event.get("car_id")
-    if not rule or (client.session or {}).get("session_type") != 3 or car_id not in client.board.shared or now < client.session_t0:   # (before the lights nobody swaps: no stop to serve)
+    if not rule or (client.session or {}).get("session_type") != 3 or car_id not in client.board.shared or car_id in rules.get("spectator_cars", ()) or _is_pace(client, car_id) or now < client.session_t0:   # (before the lights nobody swaps: no stop to serve)
         return
     h = client.long_pit.get(car_id)
     if t == "connection_closed":
@@ -41,6 +42,13 @@ def on_event(client, event: dict, now: float | None = None) -> None:
             h["done"] = _sanction(client, car_id, int(h["until"] - now), now)
 
 
+def _is_pace(client, car_id: int) -> bool:
+    """The pace car, whoever of its slot's drivers is in it: never held, never sanctioned."""
+    from app.gridtimes import pace_guid
+    pace = pace_guid(client.server_id)
+    return bool(pace) and pace in {str((client.cars.get(car_id) or {}).get("driver_guid") or ""), *client.board.slot_guids.get(car_id, ())}
+
+
 def _sanction(client, car_id: int, left: int, now: float) -> bool:
     from app.live import racecontrol
     rc = racecontrol.state_of(client.server_id, True, client.session)
@@ -53,7 +61,7 @@ def _sanction(client, car_id: int, left: int, now: float) -> bool:
 def view(client, now: float | None = None) -> dict | None:
     """`pit_hold` of race-state while somebody is being held, else None."""
     now = time.time() if now is None else now
-    held = sorted((c, h) for c, h in list(getattr(client, "long_pit", {}).items()) if h["in"] and h["until"] > now)
+    held = sorted((c, h) for c, h in list(getattr(client, "long_pit", {}).items()) if h["in"] and h["until"] > now and not _is_pace(client, c))
     if not held or (client.session or {}).get("session_type") != 3:
         return None
     return {"stage": STAGE, "cars": [c for c, _ in held], "left": [math.ceil(h["until"] - now) for _, h in held]}
