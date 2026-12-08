@@ -220,3 +220,23 @@ def test_the_name_is_said_once_per_connection_though_the_script_asks_every_minut
     cl._apply({"type": "connection_closed", "car_id": 0})
     connect(cl); who(cl, f"HLHWHO:{B}:Beto Ruiz")   # back in: his game forgot it
     assert named() == 2
+
+
+def test_swap_fresh_hands_another_driver_a_new_car_and_his_own_back_as_he_left_it():
+    cl, sent = client_with_shared_car()
+    cl.endurance_rules = {"swap_fresh": True}
+    handed = lambda: sum("HLHSTATE".encode("utf-32-le") in p for p in sent)
+
+    def get_in(guid, name):
+        cl._apply({"type": "connection_closed", "car_id": 0, "driver_guid": A, "driver_name": "x", "car_model": "m", "car_skin": ""})
+        connect(cl)
+        who(cl, f"HLHWHO:{guid}:{name}")
+
+    connect(cl); who(cl, f"HLHWHO:{A}:Ana")
+    cl._state(0, "31.5:0,12,0,0:870:41,41,38,38")
+    get_in(A, "Ana")
+    assert handed() == 1, "the same driver reconnecting gets no free repair"
+    get_in(B, "Beto")
+    assert handed() == 1, "another driver: a new car"
+    get_in(A, "Ana")   # Beto left without reporting anything: what Ana left before him is gone
+    assert handed() == 1

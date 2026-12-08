@@ -191,6 +191,7 @@ class EnduranceIn(BaseModel):
     warn_before_min: int = Field(default=5, ge=1, le=60)   # the reminder to pit comes this long before the stint is over
     min_swaps: int = Field(default=0, ge=0, le=200)        # fewest driver swaps each shared car must have made by the end of the race
     late_join_min: int = Field(default=0, ge=0, le=1440)   # a car that was not in the race by this minute is not let in (a driver swap of a car that was, is)
+    swap_fresh: bool = False                               # a driver swap hands the car over new (fuel, damage, tyres), not as the last driver left it
     long_pit_s: int = Field(default=0, ge=0, le=600)       # race: whoever gets into a car is held in the pits until this long after its driver left (app/longpit.py)
 
 

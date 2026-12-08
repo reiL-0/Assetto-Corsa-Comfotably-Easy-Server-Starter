@@ -425,6 +425,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._name_sent: dict[int, tuple[int, str]] = {}   # car_id -> (connection, name) of the last HLHNAME: the script asks again every minute, the name is said once
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
         self._raced: set[int] | None = None   # the cars that are in the race (late join)
+        self._state_by: dict[int, str] = {}   # car_id -> the driver whose car `_car_state` is
         self._car_state: dict[int, str] = {}   # car_id -> what the last driver's script said of a shared car (endurance), validated
         self._state_gen: dict[int, int] = {}   # car_id -> the connection (_gen) that already got it: only that one is listened to
         self._state_last: dict[int, float] = {}
@@ -851,6 +852,9 @@ class ACSPClient(asyncio.DatagramProtocol):
         gen = self._gen.get(car_id, 0)
         if self._state_gen.get(car_id) != gen:   # (once per connection, and BEFORE the OK: the script reports only after the OK, so it cannot overwrite what is kept with a fresh car)
             self._state_gen[car_id] = gen
+            fresh = (self.endurance_rules or {}).get("swap_fresh") and self._state_by.get(car_id) != guid   # (the car is handed over new to ANOTHER driver; his own again is as he left it: reconnecting repairs nothing)
+            if fresh:
+                self._car_state.pop(car_id, None)   # (what the last one left is gone with the handover, even if this one never reports)
             if kept := self._car_state.get(car_id):
                 self.send(encode_send_chat(car_id, "\t\t\t\t$" + STATE_WORD + kept))
         self.send(encode_send_chat(car_id, "\t\t\t\t$" + WHO_OK + guid))
@@ -876,6 +880,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         if len(groups) != 4 or any(len(g) != n or not all(lo <= v <= hi for v in g) for g, (n, lo, hi) in zip(groups, limits, strict=True)):
             return
         self._state_last[car_id] = now
+        self._state_by[car_id] = str((self.cars.get(car_id) or {}).get("driver_guid") or "")
         self._car_state[car_id] = ":".join(",".join(f"{v:g}" for v in g) for g in groups)
 
     def _too_late(self, car_id: int, now: float) -> bool:
