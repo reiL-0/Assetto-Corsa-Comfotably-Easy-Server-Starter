@@ -25,7 +25,7 @@ from datetime import timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, func, select
@@ -44,7 +44,7 @@ from app.schemas.servers import EntryIn, SessionIn, _folder_name, _setup_name
 
 log = logging.getLogger("acmanager.league")
 
-router = APIRouter(prefix="/championships/{championship_id}/members", tags=["leagues"])
+router = APIRouter(prefix="/championships/{championship_id}", tags=["leagues"])
 
 
 class MemberIn(BaseModel):
@@ -72,6 +72,52 @@ class MemberOut(MemberIn):
     fixed_setup: str = ""
     laps: int  # valid laps in the practice window, now
     eligible: bool
+
+
+class PreviewEntriesIn(BaseModel):
+    cars: list[str] = Field(default_factory=list)
+    team_cars: bool = False
+    spectator_slots: int = Field(default=0, ge=0, le=20)
+    endurance_off: bool = False
+    car_setups: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("car_setups")
+    @classmethod
+    def _setups_ok(cls, v: dict[str, str]) -> dict[str, str]:
+        for name in v.values():
+            _setup_name(name)
+        return v
+
+
+class PreviewEntryOut(BaseModel):
+    model: str
+    driver_name: str
+    team: str
+    guid: str
+    skin: str
+    fixed_setup: str
+    spectator: bool
+
+
+class ExcludedMemberOut(BaseModel):
+    guid: str
+    name: str
+    reason: Literal["suspended", "practice"]
+    laps: int
+    needed: int
+
+
+class PreviewEntriesOut(BaseModel):
+    entries: list[PreviewEntryOut]
+    excluded: list[ExcludedMemberOut]
+    error: str | None = None
+
+
+class RosterPlan(NamedTuple):
+    entries: list[EntryIn]
+    excluded: list[ExcludedMemberOut]
+    error: str | None
+    error_status: int | None
 
 
 async def settle_metrics() -> None:
@@ -104,7 +150,7 @@ def _status(sess: Session, c: Championship, m: LeagueMember, at: float) -> Membe
     return MemberOut(guid=m.guid, name=m.name, team=m.team, car=m.car, skin=m.skin, fixed_setup=m.fixed_setup, number=m.number, exempt=m.exempt, elo_exempt=m.elo_exempt, non_racing=m.non_racing, in_pits=m.in_pits, laps=laps, eligible=is_eligible(c, m, laps))
 
 
-@router.get("", response_model=list[MemberOut])
+@router.get("/members", response_model=list[MemberOut])
 def list_members(championship_id: int, sess: SessionDep) -> list[MemberOut]:
     """The roster with each driver's valid laps in the window and whether they would be let in if the event started now."""
     c, now = _league(sess, championship_id), time.time()
@@ -112,7 +158,7 @@ def list_members(championship_id: int, sess: SessionDep) -> list[MemberOut]:
     return [_status(sess, c, m, now) for m in rows]
 
 
-@router.post("", response_model=MemberOut)
+@router.post("/members", response_model=MemberOut)
 @serialized
 def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> MemberOut:
     """Add a driver or update the one with that Steam ID."""
@@ -128,7 +174,7 @@ def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> Member
     return _status(sess, c, m, time.time())
 
 
-@router.delete("/{guid}", status_code=204)
+@router.delete("/members/{guid}", status_code=204)
 @serialized
 def remove_member(championship_id: int, guid: str, sess: SessionDep) -> None:
     _league(sess, championship_id, writing=True)
@@ -137,6 +183,74 @@ def remove_member(championship_id: int, guid: str, sess: SessionDep) -> None:
         raise HTTPException(404, "driver not on the roster")
     sess.delete(m)
     sess.commit()
+
+
+@router.post("/preview-entries", response_model=PreviewEntriesOut)
+async def preview_entries(championship_id: int, body: PreviewEntriesIn) -> PreviewEntriesOut:
+    """The entry list and excluded drivers a league race started now would use (read-only: no writes, no Discord alerts)."""
+    await settle_metrics()
+
+    def _compute() -> PreviewEntriesOut:
+        with Session(engine) as sess:
+            c = _league(sess, championship_id)
+            plan = roster_entries(
+                sess, c, time.time(), body.cars,
+                team_cars=body.team_cars, spectator_slots=body.spectator_slots,
+                endurance_off=body.endurance_off, car_setups=body.car_setups,
+            )
+            return PreviewEntriesOut(
+                entries=[PreviewEntryOut(model=e.model, driver_name=e.driver_name, team=e.team, guid=e.guid, skin=e.skin, fixed_setup=e.fixed_setup, spectator=e.spectator) for e in plan.entries],
+                excluded=plan.excluded,
+                error=plan.error,
+            )
+
+    return await asyncio.to_thread(_compute)
+
+
+def roster_entries(
+    sess: Session,
+    c: Championship,
+    at: float,
+    cars: list[str],
+    *,
+    team_cars: bool = False,
+    spectator_slots: int = 0,
+    endurance_off: bool = False,
+    car_setups: dict[str, str] | None = None,
+) -> RosterPlan:
+    """Compute the locked entry list, the excluded drivers and any start-blocking error for league `c` at `at` (read-only: no writes, no HTTPException, no Discord alerts)."""
+    ok, out, suspended = [], [], []
+    out_of_races = {x.guid: x for x in active_suspensions(sess, c.id, ("ban", "time", "races"), at)}
+    for m in sess.exec(select(LeagueMember).where(LeagueMember.championship_id == c.id).order_by(LeagueMember.name)).all():
+        st = _status(sess, c, m, at)
+        if m.guid in out_of_races and not m.non_racing:
+            suspended.append(st)
+        else:
+            (ok if st.eligible else out).append(st)
+    needed = c.practice_laps if c.practice_required else 0
+    excluded = [
+        *(ExcludedMemberOut(guid=m.guid, name=m.name, reason="suspended", laps=m.laps, needed=needed) for m in suspended),
+        *(ExcludedMemberOut(guid=m.guid, name=m.name, reason="practice", laps=m.laps, needed=needed) for m in out),
+    ]
+    if c.archived_at:
+        return RosterPlan([], excluded, f"league {c.name!r} is archived: its events can no longer run", 409)
+    if not ok:
+        return RosterPlan([], excluded, f"league {c.name!r}: no driver is eligible (roster empty or practice requirement not met)", 409)
+    if len(ok) > 50 and not (not endurance_off and (team_cars or spectator_slots)):   # (those two shrink the list: the slots are counted below)
+        return RosterPlan([], excluded, f"league {c.name!r}: {len(ok)} drivers; a server takes 50", 409)
+    if not cars:
+        return RosterPlan([], excluded, "a league event needs cars", 422)
+    ok.sort(key=lambda m: (m.non_racing and m.in_pits, not m.non_racing))   # (the entry list is the grid when there is no qualifying: the pace car goes in front, the casters at the back (they sit in the pits, no gap at the front), not wherever their name falls; stable, so the rest keep their order)
+    event_setups = car_setups or {}
+    entries = []
+    for m in ok:   # the driver's own setup, else the league's rule for the car, else the event's
+        model = m.car if m.car in cars else cars[0]
+        setup = m.fixed_setup or (c.car_setups or {}).get(model) or event_setups.get(model, "")
+        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if model == m.car else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
+    entries = endurance.share_cars(entries, team_cars and not endurance_off, 0 if endurance_off else spectator_slots)
+    if len(entries) > 50:
+        return RosterPlan([], excluded, f"league {c.name!r}: {len(entries)} slots; a server takes 50", 409)
+    return RosterPlan(entries, excluded, None, None)
 
 
 def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> SessionIn:
@@ -155,37 +269,22 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
         snapshot.detectors.give_back.enabled = False
         return s.model_copy(update={"rulebook_league_id": None, "rulebook_event_id": ev.id, "rulebook_snapshot": snapshot,
                                     "rulebook_revision": hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()})
-    if c.archived_at:
-        raise HTTPException(409, f"league {c.name!r} is archived: its events can no longer run")
-    ok, out, suspended = [], [], []
-    out_of_races = {x.guid: x for x in active_suspensions(sess, c.id, ("ban", "time", "races"), at)}
-    for m in sess.exec(select(LeagueMember).where(LeagueMember.championship_id == c.id).order_by(LeagueMember.name)).all():
-        st = _status(sess, c, m, at)
-        if m.guid in out_of_races and not m.non_racing:
-            suspended.append(st)
-        else:
-            (ok if st.eligible else out).append(st)
-    if not ok:
-        raise HTTPException(409, f"league {c.name!r}: no driver is eligible (roster empty or practice requirement not met)")
-    if len(ok) > 50 and not (not s.endurance_off and (s.team_cars or s.spectator_slots)):   # (those two shrink the list: the slots are counted below)
-        raise HTTPException(409, f"league {c.name!r}: {len(ok)} drivers; a server takes 50")
     cars = s.cars or sorted({e.model for e in s.entries})
-    if not cars:
-        raise HTTPException(422, "a league event needs cars")
+    plan = roster_entries(
+        sess, c, at, cars,
+        team_cars=s.team_cars, spectator_slots=s.spectator_slots,
+        endurance_off=s.endurance_off, car_setups=s.car_setups,
+    )
+    if plan.error:
+        raise HTTPException(plan.error_status or 409, plan.error)
+    suspended = [m for m in plan.excluded if m.reason == "suspended"]
+    out = [m for m in plan.excluded if m.reason == "practice"]
     if suspended and notify:
         discord.alert(f"⛔ **{c.name}** · {ev.title}: suspendidos, quedan fuera de la lista: " + ", ".join(m.name or m.guid for m in suspended))
     if out and notify:
         discord.alert(f"⚠️ **{c.name}** · {ev.title}: quedan fuera de la lista por no cumplir la práctica ({c.practice_laps} vueltas válidas en {c.practice_days} días): "
                       + ", ".join(f"{m.name or m.guid} ({m.laps}/{c.practice_laps})" for m in out))
-    ok.sort(key=lambda m: (m.non_racing and m.in_pits, not m.non_racing))   # (the entry list is the grid when there is no qualifying: the pace car goes in front, the casters at the back (they sit in the pits, no gap at the front), not wherever their name falls; stable, so the rest keep their order)
-    entries = []
-    for m in ok:   # the driver's own setup, else the league's rule for the car, else the event's
-        model = m.car if m.car in cars else cars[0]
-        setup = m.fixed_setup or (c.car_setups or {}).get(model) or s.car_setups.get(model, "")
-        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if model == m.car else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
-    entries = endurance.share_cars(entries, s.team_cars and not s.endurance_off, 0 if s.endurance_off else s.spectator_slots)
-    if len(entries) > 50:
-        raise HTTPException(409, f"league {c.name!r}: {len(entries)} slots; a server takes 50")
+    entries = plan.entries
     from app.rulebook import effective
     snapshot = effective(c).model_copy(deep=True)
     if "cuts_rule" in ev.data:
