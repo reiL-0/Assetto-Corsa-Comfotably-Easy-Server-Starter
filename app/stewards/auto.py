@@ -31,6 +31,8 @@ def _event_rules(c: Championship, event: Event | None) -> Rulebook:
     rb = effective(c).model_copy(deep=True)
     if event and "cuts_rule" in event.data:
         rb.detectors.cuts = CutRule.model_validate(event.data["cuts_rule"]) if event.data["cuts_rule"] is not None else None
+        if rb.overrides is not None and rb.detectors.cuts is not None and "cuts" not in rb.overrides:
+            rb.overrides.append("cuts")
     if event:
         apply_off(rb, event.data.get("cuts_off"), bool(event.data.get("drs_off")))
     return rb

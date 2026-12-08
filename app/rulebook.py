@@ -305,6 +305,9 @@ class Neutralization(_Strict):
     stale_telemetry_s: float = Field(default=1.5, gt=0, le=10)
 
 
+OVERRIDE_SECTIONS: frozenset[str] = (frozenset(Detectors.model_fields) - {"required_apps"}) | {"neutralization"}
+
+
 class Rulebook(_Strict):
     schema_version: Literal[1] = SCHEMA_VERSION
     neutralization: Neutralization = Field(default_factory=Neutralization)
@@ -312,12 +315,35 @@ class Rulebook(_Strict):
     scoring: Scoring = Field(default_factory=Scoring)
     catalogue: list[CatalogueItem] = Field(default_factory=list, max_length=50)
     detectors: Detectors = Field(default_factory=Detectors)
+    overrides: list[str] | None = None   # sections this league fixes over the server's rules; None = legacy (any non-default detector + neutralization)
+
+    @model_serializer(mode="wrap")
+    def _legacy(self, handler):
+        return _without(handler(self), {"overrides": None})
 
     @model_validator(mode="after")
     def _unique_keys(self) -> Rulebook:
         keys = [i.key for i in self.catalogue]
         if len(keys) != len(set(keys)):
             raise ValueError("the catalogue has a repeated key")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_overrides(self) -> Rulebook:
+        if self.overrides is None:
+            return self
+        if len(self.overrides) != len(set(self.overrides)):
+            raise ValueError("overrides has a repeated section")
+        bad = [name for name in self.overrides if name not in OVERRIDE_SECTIONS]
+        if bad:
+            raise ValueError(f"unknown override section: {', '.join(bad)}")
+        wanted = set(self.overrides)
+        plain = Detectors()
+        reset = {name: getattr(plain, name) for name in Detectors.model_fields if name not in wanted}
+        if reset:
+            self.detectors = self.detectors.model_copy(update=reset)
+        if "neutralization" not in wanted:
+            self.neutralization = Neutralization()
         return self
 
 
