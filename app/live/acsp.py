@@ -18,7 +18,7 @@ import unicodedata
 import urllib.request
 from collections import deque
 
-from app import csp, metrics
+from app import appnotice, csp, metrics
 from app.config import settings
 from app.live.board import LiveBoard
 from app.live import trackshape
@@ -679,11 +679,17 @@ class ACSPClient(asyncio.DatagramProtocol):
                 rc.drop_red(event["car_id"])
             self.field.drop(event["car_id"]); self.length.estimator.forget(event["car_id"]); self.tracer.drop(event["car_id"])
         elif t == "client_loaded":
+            appnotice.refresh()
             if self.on_client_loaded:
                 self.on_client_loaded(event["car_id"])
             self._claim_probe_greet(event["car_id"])
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(settings.claim_word("HELLO")):
             self._claim_issue(event["car_id"])
+        elif t == "chat" and event["message"].lstrip("\t$ ").startswith(appnotice.WORD):
+            car_id = event["car_id"]
+            driver = (self.cars.get(car_id) or {}).get("driver_guid") or f"{self.server_id}-{car_id}"
+            for line in appnotice.notice(driver, event["message"].lstrip("\t$ ")[len(appnotice.WORD):]):
+                self.send(encode_send_chat(car_id, line))
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(STATE_WORD):
             self._state(event["car_id"], event["message"].lstrip("\t$ ")[len(STATE_WORD):])
         elif t == "chat" and event["message"].lstrip("\t$ ").startswith(WHO_WORD):

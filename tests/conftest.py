@@ -31,3 +31,7 @@ with Session(engine) as _s:
     _s.commit()
 
 ADMIN = {"Authorization": f"Bearer {_RAW}"}
+
+from app import appnotice  # noqa: E402
+
+appnotice._read_at = float("inf")   # (no test asks GitHub)
