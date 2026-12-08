@@ -190,8 +190,12 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
     snapshot = effective(c).model_copy(deep=True)
     if "cuts_rule" in ev.data:
         snapshot.detectors.cuts = CutRule.model_validate(ev.data["cuts_rule"]) if ev.data["cuts_rule"] is not None else None
+        if snapshot.overrides is not None and snapshot.detectors.cuts is not None and "cuts" not in snapshot.overrides:
+            snapshot.overrides.append("cuts")
     if ev.data.get("drs_rule"):   # the event's own DRS rules win over the league's
         snapshot.detectors.drs = DrsRule.model_validate(ev.data["drs_rule"])
+        if snapshot.overrides is not None and "drs" not in snapshot.overrides:
+            snapshot.overrides.append("drs")
     apply_off(snapshot, s.cuts_off, s.drs_off)   # (the result is counted under `_event_rules`, which says the same)
     revision = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
     return s.model_copy(update={"rulebook_revision": revision, "rulebook_league_id": c.id, "rulebook_event_id": ev.id, "rulebook_snapshot": snapshot, "entries": entries, "locked": True, "pickup": any(";" in e.guid and not e.spectator for e in entries), "cars": cars})   # (a shared car needs pickup: Content Manager only waits for a car there, and without it acServer sits a second driver in the SAME slot)
@@ -229,8 +233,10 @@ def _applied_rulebook(sess: Session, server_id: int, c: Championship | None, ev:
 
 
 def rulebook_overrides(rb) -> list[str]:
-    """The sections of a rulebook that decide over the SERVER's (what `effective_rules` lets the league decide): a detector section that is not the default, and the whole neutralization (it is taken from any rulebook that applies,
-    even with every value at its default: the server's own neutralization settings are not used while a league's event runs)."""
+    """The sections of a rulebook that decide over the SERVER's (what `effective_rules` lets the league decide): when `rb.overrides` is set, that exact list; otherwise (legacy rulebooks) a detector section that
+    is not the default, and the whole neutralization (it is taken from any legacy rulebook that applies, even with every value at its default: the server's own neutralization settings are not used while its event runs)."""
+    if rb.overrides is not None:
+        return list(rb.overrides)
     from app.rulebook import Detectors
     plain = Detectors()
     return [n for n in Detectors.model_fields if n != "required_apps" and getattr(rb.detectors, n) != getattr(plain, n)] + ["neutralization"]
@@ -332,34 +338,27 @@ def effective_rules(server_id: int) -> dict:
             rb = _applied_rulebook(s, server_id, c, ev)
             server = s.get(Server, server_id)
             own, set_here = server_detectors(server)
+            over = set(rb.overrides) if rb and rb.overrides is not None else None
             det = rb.detectors.model_copy(deep=True) if rb else own
             cut_from_server = drs_from_server = rb is None   # (a rule the SERVER brings is live only: no penalty goes to a league's results from it)
-            if rb:   # the league decides only what it says: a section it left as the default (or, cuts and DRS, empty) is the server's
-                plain = type(det)()
-                det.required_apps = own.required_apps
-                for name in type(det).model_fields:
-                    if name != "required_apps" and getattr(det, name) == getattr(plain, name):
-                        setattr(det, name, getattr(own, name))
-                cut_from_server, drs_from_server = rb.detectors.cuts is None and own.cuts is not None, rb.detectors.drs is None and own.drs is not None
-            cut = det.cuts
-            cut_rule = _ManualCutRule(DEFAULT_CUT_RULE)
-            if cut:
-                cut_rule = {"max": cut.tolerance, "per": cut.cuts_per_step, "step": cut.step_seconds, "cap": min(cut.max_seconds, rb.neutralization.max_auto_time_penalty_s) if rb and not cut_from_server else cut.max_seconds}
-                if cut.ladder is not None:
-                    cut_rule["ladder"] = list(cut.ladder)
-                if cut_from_server:
-                    cut_rule = _ManualCutRule(cut_rule)
-            gb = det.give_back
-            give_back = {"seconds": gb.seconds, "window_s": gb.window_s} if gb.enabled and (rb is not None or "give_back" in set_here) else None
-            drs = (_ManualDrsRule(det.drs.model_dump()) if drs_from_server else det.drs.model_dump()) if det.drs else None
-            applied = (server.session or {}) if server else {}
-            if applied.get("drs_off"):
-                drs = None   # (this session says no DRS: the most specific wins over the server and the league)
-            modes = det.flags.model_dump() if (rb is not None or "flags" in set_here) else {k: settings.flag_modes_default for k in FLAG_MODE_KINDS}
             if rb:
+                det.required_apps = own.required_apps
+                if over is None:   # legacy rulebook: the league decides only what it says: a section it left as the default (or, cuts and DRS, empty) is the server's
+                    plain = type(det)()
+                    for name in type(det).model_fields:
+                        if name != "required_apps" and getattr(det, name) == getattr(plain, name):
+                            setattr(det, name, getattr(own, name))
+                    cut_from_server, drs_from_server = rb.detectors.cuts is None and own.cuts is not None, rb.detectors.drs is None and own.drs is not None
+                else:   # explicit overrides: ONLY listed sections come from the league (even at their default, or None for cuts/drs)
+                    for name in type(det).model_fields:
+                        if name != "required_apps" and name not in over:
+                            setattr(det, name, getattr(own, name))
+                    cut_from_server, drs_from_server = "cuts" not in over, "drs" not in over
+            league_neutral = rb is not None and (over is None or "neutralization" in over)
+            if league_neutral:
                 neutral = rb.neutralization.model_dump()
                 neutral["rulebook_revision"] = (server.session or {}).get("rulebook_revision") if server else None
-            else:   # no league: the category preset under the server's own settings (live by default, like every other rule of the server)
+            else:   # no league (or league does not override neutralization): the category preset under the server's own settings (live by default, like every other rule of the server)
                 from app.rulebook import PRESETS, Neutralization
                 srules = (server.rules or {}) if server else {}
                 preset = PRESETS.get(srules.get("preset") or "")
@@ -369,6 +368,23 @@ def effective_rules(server_id: int) -> dict:
                 neutral["mode"] = "off"   # stages = a NASCAR race, whatever the league says: NASCAR has its own cautions (app/live/caution.py) and no automatic VSC/FCY touches it
             neutral["category"] = (server.session or {}).get("category") or (server.rules or {}).get("preset") or "" if server else ""
             neutral["vsc"] = det.vsc.model_dump()   # (how the automatic VSC/FCY is run: the server's, a league only when its rulebook says something else)
+            cut = det.cuts
+            cut_rule = None if (over is not None and "cuts" in over and cut is None) else _ManualCutRule(DEFAULT_CUT_RULE)
+            if cut:
+                cut_rule = {"max": cut.tolerance, "per": cut.cuts_per_step, "step": cut.step_seconds, "cap": min(cut.max_seconds, neutral["max_auto_time_penalty_s"]) if rb and not cut_from_server else cut.max_seconds}
+                if cut.ladder is not None:
+                    cut_rule["ladder"] = list(cut.ladder)
+                if cut_from_server:
+                    cut_rule = _ManualCutRule(cut_rule)
+            league_gb = rb is not None and (over is None or "give_back" in over)
+            gb = det.give_back
+            give_back = {"seconds": gb.seconds, "window_s": gb.window_s} if gb.enabled and (league_gb or "give_back" in set_here) else None
+            drs = (_ManualDrsRule(det.drs.model_dump()) if drs_from_server else det.drs.model_dump()) if det.drs else None
+            applied = (server.session or {}) if server else {}
+            if applied.get("drs_off"):
+                drs = None   # (this session says no DRS: the most specific wins over the server and the league)
+            league_flags = rb is not None and (over is None or "flags" in over)
+            modes = det.flags.model_dump() if (league_flags or "flags" in set_here) else {k: settings.flag_modes_default for k in FLAG_MODE_KINDS}
         out = {"cut": cut_rule, "give_back": give_back, "drs": drs, "flag_rules": {**{k: getattr(det, k).model_dump() for k in FLAG_RULE_KINDS}, "mandatory_pit": det.mandatory_pit.model_dump() if det.mandatory_pit else None}, "flag_modes": modes, "neutralization": neutral,
                "vsc": det.vsc.model_dump(), "pit": det.pit.model_dump() if det.pit.limit_kmh > 0 else None}
         if not settings.auto_race_control:   # a hosting plan without automatic race control (ACM_AUTO_RACE_CONTROL=false): no automatic flag and no automatic VSC/FCY, whatever a rulebook says
@@ -406,7 +422,8 @@ def neutralization_rule_cached(server_id: int) -> dict | None: return _cached(se
 def give_back_rule_cached(server_id: int) -> dict | None: return _cached(server_id, "give_back")
 def cut_rule_cached(server_id: int) -> dict | None:
     """With no database and no waiting (the live-only default before the first read): for the places that must not do I/O, as the state snapshot taken under the race-control lock."""
-    return _cached(server_id, "cut") or _ManualCutRule(DEFAULT_CUT_RULE)
+    hit = _EFFECTIVE.get(server_id)
+    return hit[1]["cut"] if hit and time.time() - hit[0] < 3 * CUT_RULE_TTL else _ManualCutRule(DEFAULT_CUT_RULE)
 flag_rules_stale = drs_rule_stale = flag_modes_stale = neutralization_rule_stale = give_back_rule_stale = cut_rule_stale = rules_stale
 
 
