@@ -2,7 +2,11 @@
 import math
 import struct
 
+import pytest
+
 from app import lineheight as lh
+from app import pitentry
+from test_kn5map import SQUARE, _kn5, _mesh
 from test_pace_bot import pb
 
 
@@ -41,3 +45,33 @@ def test_the_bot_pitches_up_uphill():
     bot = pb.PaceBot(up, up)
     bot.path, bot.s = "pit", 10.0
     assert math.isclose(bot.pitch(), math.atan(0.1), abs_tol=1e-3)
+
+
+@pytest.mark.parametrize("mesh, surfaces", [
+    ("1ROAD", ""),                                                  # the game's own road, not declared by the track
+    ("1TARMAC", "[SURFACE_0]\nKEY=TARMAC\nIS_VALID_TRACK=1\n"),     # a declared custom surface
+    ("7ZZ_ODD", ""),                                                # a custom name nobody declares: still a physical mesh
+])
+def test_any_track_gets_its_lines_on_the_road(tmp_path, mesh, surfaces):
+    track, stage = tmp_path / "t", tmp_path / "stage"
+    (track / "data").mkdir(parents=True)
+    (track / "data" / "surfaces.ini").write_text(surfaces)
+    (track / "t.kn5").write_bytes(_kn5([_mesh(mesh, SQUARE, [0, 1, 2, 0, 2, 3])]))
+    (stage / "-").mkdir(parents=True)
+    for f in pitentry.LINES:
+        (stage / "-" / f).write_bytes(_line([(10, -0.4, 10), (60, -0.4, 20)]))
+    lh.work(track, stage)
+    assert (stage / "-" / pitentry.ON_ROAD).is_file() and _ys((stage / "-" / "fast_lane.ai").read_bytes()) == [lh.RIDE, lh.RIDE]
+
+
+def test_the_line_that_is_on_the_road_is_not_moved_to_another_mesh_for_the_other_line(tmp_path):
+    track, stage = tmp_path / "t", tmp_path / "stage"
+    (track / "data").mkdir(parents=True)
+    near = [(x, -0.3, z) for x, _, z in SQUARE]   # an odd mesh closer to the lines than the road
+    pit = [(x + 200, 0, z) for x, _, z in SQUARE]
+    (track / "t.kn5").write_bytes(_kn5([_mesh("1ROAD", SQUARE, [0, 1, 2, 0, 2, 3]), _mesh("1ODD", near, [0, 1, 2, 0, 2, 3]), _mesh("1BOXES", pit, [0, 1, 2, 0, 2, 3])]))
+    (stage / "-").mkdir(parents=True)
+    for f, x in zip(pitentry.LINES, (10, 210)):
+        (stage / "-" / f).write_bytes(_line([(x, -0.4, 10), (x + 50, -0.4, 20)]))
+    lh.work(track, stage)
+    assert [_ys((stage / "-" / f).read_bytes()) for f in pitentry.LINES] == [[lh.RIDE] * 2] * 2
