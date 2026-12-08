@@ -423,7 +423,7 @@ if __name__ == "__main__":
     ap.add_argument("--tyre", default="", help="SHORT_NAME of a tyre compound of the car (data/tyres.ini): without it the other drivers see the car with no wheels")
     ap.add_argument("--box-offset", type=float, default=0.0, help="unused when the box comes from --pits (kept so that the running services still start)")
     ap.add_argument("--pits", default="", help="the pit boxes (ops/extract_pits.py); default: pace_pits beside --lines")
-    ap.add_argument("--password", default="")
+    ap.add_argument("--password", default=os.environ.get("PACE_PASSWORD", ""), help="better as the PACE_PASSWORD variable: a command line is readable by every user of the machine")
     ap.add_argument("--server", type=int, required=True, help="the server id on the website")
     ap.add_argument("--base", required=True, help="the website, e.g. https://www.oppenpaddockracing.site")
     ap.add_argument("--lines", default="", help="the manager's <data_dir>/pace_lines: the lines kept when a track is uploaded")

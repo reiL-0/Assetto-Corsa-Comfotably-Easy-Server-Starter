@@ -436,3 +436,9 @@ def test_the_pace_car_sends_its_headlights_on():
     d.udp = type("U", (), {"send": lambda self, b: sent.append(b)})()
     d.update()
     assert struct.unpack_from("<I", sent[0], 1 + 1 + 4 + 36 + 4 + 2 + 2 + 1)[0] & 0x20, "status bit 0x20 = LightsOn"
+
+
+def test_password_from_the_environment_not_the_command_line():
+    """A command line is world-readable (ps): the services hand the password in PACE_PASSWORD."""
+    src = (Path(__file__).resolve().parent.parent / "ops" / "pace_bot.py").read_text()
+    assert 'default=os.environ.get("PACE_PASSWORD", "")' in src
