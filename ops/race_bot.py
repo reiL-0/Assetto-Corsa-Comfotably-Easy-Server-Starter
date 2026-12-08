@@ -11,6 +11,7 @@ box for the pit stop as the pace car (the middle of the pit lane, or its own wit
 from __future__ import annotations
 
 import argparse
+import os
 import importlib.util
 import math
 import sys
@@ -119,7 +120,7 @@ def main():
     ap.add_argument("--content", default="")
     ap.add_argument("--bots", nargs="+", required=True, help="guid:name:pace_kmh")
     ap.add_argument("--car", default="bmw_m3_e30")
-    ap.add_argument("--password", default="")
+    ap.add_argument("--password", default=os.environ.get("PACE_PASSWORD", ""), help="better as the PACE_PASSWORD variable: a command line is readable by every user of the machine")
     ap.add_argument("--pit-every", type=float, default=0.0)
     ap.add_argument("--stop", type=float, default=25.0)
     a = ap.parse_args()
