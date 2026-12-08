@@ -97,7 +97,7 @@ def test_late_join_lets_a_swap_back_in_and_keeps_a_new_car_out():
 
 
 def test_a_shared_car_adds_up_its_stops_and_a_short_stop_does_not_count():
-    rc = RaceControl.__new__(RaceControl)
+    rc = RaceControl()
     rule = {**MandatoryPitRule(min_stops=2, min_pit_s=20).model_dump()}
     rc.rules, rc._is_race, rc.pace_car, rc.shared_cars, rc._laps_of = {"mandatory_pit": rule}, lambda: True, None, frozenset({0}), {}
     rc.mpit_done, rc.mpit_charged, rc.mpit_compounds, rc.mpit_stops = set(), set(), {}, {}

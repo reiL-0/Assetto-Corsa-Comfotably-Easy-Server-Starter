@@ -420,6 +420,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._claim_tasks: set[asyncio.Task] = set()
         self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
         self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
+        self._name_sent: dict[int, tuple[int, str]] = {}   # car_id -> (connection, name) of the last HLHNAME: the script asks again every minute, the name is said once
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
         self._raced: set[int] | None = None   # the cars that are in the race (late join)
         self._car_state: dict[int, str] = {}   # car_id -> what the last driver's script said of a shared car (endurance), validated
@@ -837,7 +838,10 @@ class ACSPClient(asyncio.DatagramProtocol):
         self.send(encode_send_chat(car_id, "\t\t\t\t$" + WHO_OK + guid))
         from app import endurance   # late, as in `start`
         if (squad := self.slot_teams.get(car_id)) and (letters := endurance.initials(name)):
-            self.send(encode_send_chat(car_id, "\t\t\t\t$" + NAME_WORD + _latin(f"{squad[:40]} {letters}")))
+            said = (gen, _latin(f"{squad[:40]} {letters}"))
+            if self._name_sent.get(car_id) != said:
+                self._name_sent[car_id] = said
+                self.send(encode_send_chat(car_id, "\t\t\t\t$" + NAME_WORD + said[1]))
 
     def _state(self, car_id: int, rest: str) -> None:
         """Endurance: what a shared car has left (the driver's script, every few seconds). Kept for whoever sits in it next. Only the connection that was already

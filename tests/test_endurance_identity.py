@@ -207,3 +207,16 @@ def test_a_team_car_is_told_the_name_the_others_must_read():
 
 def test_a_letter_the_chat_cannot_carry_loses_its_accent():
     assert acsp._latin("Škoda Łukasz Pérez") == "Skoda ukasz Pérez"
+
+
+def test_the_name_is_said_once_per_connection_though_the_script_asks_every_minute():
+    cl, sent = client_with_shared_car()
+    cl.slot_teams = {0: "Apex"}
+    named = lambda: sum("$HLHNAME:".encode("utf-32-le") in p for p in sent)
+    connect(cl)
+    for _ in range(3):
+        who(cl, f"HLHWHO:{B}:Beto Ruiz")
+    assert named() == 1
+    cl._apply({"type": "connection_closed", "car_id": 0})
+    connect(cl); who(cl, f"HLHWHO:{B}:Beto Ruiz")   # back in: his game forgot it
+    assert named() == 2
