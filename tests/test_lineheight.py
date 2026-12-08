@@ -1,5 +1,6 @@
 """The AI lines of an uploaded track are put on the road of its .kn5 (app/lineheight.py), and the pace bot sends the slope."""
 import math
+import shutil
 import struct
 
 import pytest
@@ -75,3 +76,27 @@ def test_the_line_that_is_on_the_road_is_not_moved_to_another_mesh_for_the_other
         (stage / "-" / f).write_bytes(_line([(x, -0.4, 10), (x + 50, -0.4, 20)]))
     lh.work(track, stage)
     assert [_ys((stage / "-" / f).read_bytes()) for f in pitentry.LINES] == [[lh.RIDE] * 2] * 2
+
+
+@pytest.mark.parametrize("meanwhile", [None, "upload", "lines"])
+def test_in_the_background_after_the_install(tmp_path, meanwhile):
+    top, staged = tmp_path / "up" / "bgroad", tmp_path / "staged"
+    (top / "data").mkdir(parents=True)
+    (top / "bgroad.kn5").write_bytes(_kn5([_mesh("1ROAD", SQUARE, [0, 1, 2, 0, 2, 3])]))
+    (staged / "-").mkdir(parents=True)
+    for f in pitentry.LINES:
+        (staged / "-" / f).write_bytes(_line([(10, -0.4, 10), (60, -0.4, 20)]))
+    root = lh.set_aside(top, staged, tmp_path)
+    shutil.rmtree(top)   # (the install cuts the models)
+    pitentry.commit_lines(staged, "bgroad")
+    kept = pitentry.lines_path("bgroad", "")
+    with lh.catalog.mutation_lock:   # (the thread cannot publish until what happens meanwhile has happened)
+        t = lh.start(root, "bgroad")
+        assert not (kept / pitentry.ON_ROAD).exists()
+        if meanwhile == "upload":
+            lh.forget("bgroad")
+        if meanwhile == "lines":
+            (kept / "pit_lane.ai").write_bytes(_line([(10, 7, 10), (60, 7, 20)]))
+    t.join(60)
+    assert (kept / pitentry.ON_ROAD).is_file() is (meanwhile is None) and not root.exists()
+    assert _ys((kept / "fast_lane.ai").read_bytes()) == ([lh.RIDE] * 2 if meanwhile is None else [-0.4] * 2)

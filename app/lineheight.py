@@ -2,7 +2,7 @@
 
 The game draws a remote car as far from the road as the height it is sent says (it casts a ray down from it), and the pace bot sends the height of the line. A line is not always at the height of
 the road it belongs to (fn_spa: its fast lane 0.33 m UNDER the asphalt, its pit lane 0.42 m over it), so every point gets `road + RIDE`, the road being the physical meshes of the .kn5.
-`snap(track, stage)` runs `python -m app.lineheight` as a child with the memory / CPU / time limits of app/kn5map.py (the .kn5 is an uploaded binary): whatever goes wrong, the staged lines stay as they came.
+After the install, `start` runs `python -m app.lineheight` in the background, as a child with the memory / CPU / time limits of app/kn5map.py (the .kn5 is an uploaded binary): whatever goes wrong, the staged lines stay as they came.
 """
 
 from __future__ import annotations
@@ -11,14 +11,17 @@ import bisect
 import logging
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 from array import array
 from collections import defaultdict
 from pathlib import Path
 
-from app import kn5map, pitentry
+from app import catalog, kn5map, pitentry
 
 log = logging.getLogger("acm.lineheight")
 
@@ -28,7 +31,9 @@ COVER = 0.9        # of the points of a line must have road under them, else the
 GAME_KEYS = ("ROAD", "KERB")   # surfaces of the game itself (system/data/surfaces.ini)
 CELL = 8.0
 MAX_CELLS = 400    # a triangle over more cells than this is no road
-TIMEOUT_S = 90
+TIMEOUT_S = kn5map.TIMEOUT_S
+_gen: dict[str, int] = {}          # track -> the number of its last upload (one manager process)
+_one = threading.Semaphore(1)      # ponytail: no cap on the queue (an admin's uploads); a waiting folder older than 2 h is swept by the next upload and its lines stay as they came
 
 
 def _ground(tris):
@@ -114,14 +119,72 @@ def work(track: Path, stage: Path) -> None:
             print(f"{d.name}: {e}", file=sys.stderr)
 
 
-def snap(track: Path, stage: Path) -> None:
+def set_aside(top: Path, lines: Path, scratch: Path) -> Path | None:
+    """BEFORE the cut: what the work needs (the .kn5, the models and surfaces inis, the staged lines) goes to a folder of its own in `scratch`, since the install removes the models. None when no layout has lines."""
+    if not any((d / f).is_file() for d in lines.iterdir() for f in pitentry.LINES):
+        return None
+    kn5map.cleanup(scratch, prefix="road-")   # (left by a manager that stopped in the middle)
+    root = Path(tempfile.mkdtemp(prefix="road-", dir=scratch))
     try:
-        r = subprocess.run([sys.executable, "-m", "app.lineheight", str(track), str(stage)], capture_output=True, text=True, timeout=TIMEOUT_S,
-                           cwd=str(Path(__file__).resolve().parent.parent), preexec_fn=kn5map._limits)
-        if r.returncode or r.stderr.strip():
-            log.warning("pace lines of %s: not all put on the road: %s", track.name, r.stderr.strip()[-500:])
-    except (OSError, subprocess.SubprocessError) as e:
-        log.warning("pace lines of %s left as they came: %s", track.name, e)
+        track = root / "track" / top.name
+        track.mkdir(parents=True)
+        shutil.copytree(lines, root / "lines")
+        for f in [*top.glob("*.kn5"), *top.glob("models*.ini")]:
+            if f.is_file():
+                try:
+                    os.link(f, track / f.name)   # (no second copy of a big model on the disk)
+                except OSError:
+                    shutil.copyfile(f, track / f.name)
+        for f in [top / "data" / "surfaces.ini", *top.glob("*/data/surfaces.ini")]:
+            if f.is_file():
+                (track / f.relative_to(top)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, track / f.relative_to(top))
+    except OSError:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return root
+
+
+def publish(root: Path, track: str, gen: int, before: dict) -> int:
+    """Keeps the layouts the child put on the road, if the track was not uploaded again meanwhile and its kept lines are still the ones that were worked on (a delete or an upload of lines alone changes them)."""
+    with catalog.mutation_lock:
+        if _gen.get(track) != gen:
+            return 0
+        for d in list((root / "lines").iterdir()):
+            kept = pitentry.lines_path(track, "" if d.name == "-" else d.name)
+            same = kept and all((kept / f).is_file() and (kept / f).read_bytes() == before.get((d.name, f)) for f in pitentry.LINES)
+            if not (same and (d / pitentry.ON_ROAD).is_file()):
+                shutil.rmtree(d)
+        return pitentry.commit_lines(root / "lines", track)
+
+
+def forget(track: str) -> None:
+    """A new install of the track (with lines or without): work on the older one no longer publishes. The caller holds catalog.mutation_lock."""
+    _gen[track] = _gen.get(track, 0) + 1
+
+
+def start(root: Path, track: str) -> threading.Thread:
+    """AFTER the install (the caller holds catalog.mutation_lock, so no older work can publish between the two): the lines are put on the road in the background, one track at a time, and the folder is
+    deleted at the end. Until then the bot is not offered on this track. Returns the thread (tests wait on it)."""
+    gen = _gen.setdefault(track, 0)
+    before = {(d.name, f): (d / f).read_bytes() for d in (root / "lines").iterdir() for f in pitentry.LINES if (d / f).is_file()}
+
+    def run():
+        try:
+            with _one:
+                r = subprocess.run([sys.executable, "-m", "app.lineheight", str(root / "track" / track), str(root / "lines")], capture_output=True, text=True,
+                                   timeout=TIMEOUT_S, cwd=str(Path(__file__).resolve().parent.parent), preexec_fn=kn5map._limits)
+            if r.returncode or r.stderr.strip():
+                log.warning("pace lines of %s: not all put on the road: %s", track, r.stderr.strip()[-500:])
+            log.info("pace lines of %s: %d layouts on the road", track, publish(root, track, gen, before))
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("pace lines of %s left as they came: %s", track, e)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    t = threading.Thread(target=run, name=f"lineheight-{track}", daemon=True)
+    t.start()
+    return t
 
 
 if __name__ == "__main__":

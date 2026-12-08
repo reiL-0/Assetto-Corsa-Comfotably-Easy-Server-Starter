@@ -406,9 +406,9 @@ def _limits():   # (in the child, before it runs)
     resource.setrlimit(resource.RLIMIT_CPU, (TIMEOUT_S, TIMEOUT_S + 5))
 
 
-def cleanup(scratch: Path, older_s: float = 7200) -> None:
+def cleanup(scratch: Path, older_s: float = 7200, prefix: str = "kn5-") -> None:
     """Stages left by a manager that stopped in the middle (their .kn5 are big)."""
-    for d in scratch.glob("kn5-*"):
+    for d in scratch.glob(f"{prefix}*"):
         try:
             if time.time() - d.stat().st_mtime > older_s:
                 shutil.rmtree(d, ignore_errors=True)
