@@ -187,6 +187,8 @@ def _flag_messages(inst, rc) -> None:
         elif kind == "pitspeed":
             how = "drive-through" if step == 0 else f"+{step} s"
             _say(rc, f"PENALIZACIÓN: exceso de velocidad en boxes · {o.get('kmh', '?')} km/h, límite {o.get('limit', '?')} · {how}", "penalty", car)   # (from the flag ledger)
+        elif kind == "long_pit":
+            _say(rc, f"PENALIZACIÓN: saliste antes de cumplir el long pit · drive-through ({o['laps']} vueltas)", "penalty", car)
         elif kind == "mandatory_pit":
             how = "drive-through" if step == 0 else f"+{step} s"
             _say(rc, f"PENALIZACIÓN: no hiciste la parada obligatoria · {how}", "penalty", car)
@@ -616,7 +618,8 @@ def _pit_hold(server_id: int, inst) -> dict | None:
     rc = state_of(server_id, True, inst.acsp.session)
     if rc and rc.grid_held:
         return {"stage": 0, "cars": sorted(rc.grid_held)}
-    return knockoutlive.hold_view(server_id, inst.acsp.session, inst.acsp.cars) or singlerunlive.hold_view(server_id, inst.acsp)
+    from app import longpit
+    return longpit.view(inst.acsp) or knockoutlive.hold_view(server_id, inst.acsp.session, inst.acsp.cars) or singlerunlive.hold_view(server_id, inst.acsp)   # (long pit is a race's, the other two a qualifying's)
 
 
 @state_router.get("/race-state")

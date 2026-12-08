@@ -420,6 +420,7 @@ class ACSPClient(asyncio.DatagramProtocol):
         self._claim_tasks: set[asyncio.Task] = set()
         self._gen: dict[int, int] = {}   # car_id -> a number that changes every time the car's driver connects or leaves: an answer prepared for one connection is dropped if it changed
         self._who_last: dict[int, float] = {}   # car_id -> monotonic time of the last HLHWHO taken from that car
+        self.long_pit: dict[int, dict] = {}   # endurance long pit (app/longpit.py)
         self.lap_tracker, self.lap_credits = None, []   # the lap a driver swap loses (app/lapcredit.py)
         self._name_sent: dict[int, tuple[int, str]] = {}   # car_id -> (connection, name) of the last HLHNAME: the script asks again every minute, the name is said once
         self._who_times: list[float] = []   # monotonic times of the HLHWHO taken (all cars): a global ceiling
@@ -496,6 +497,11 @@ class ACSPClient(asyncio.DatagramProtocol):
                 lapcredit.on_event(self, event)
             except Exception:
                 log.exception("lap credit")
+            from app import longpit
+            try:
+                longpit.on_event(self, event)
+            except Exception:
+                log.exception("long pit")
         if t in ("new_session", "session_info"):
             if event.get("session_index") is not None and event.get("session_type") is not None:
                 self.session_types[event["session_index"]] = event["session_type"]
