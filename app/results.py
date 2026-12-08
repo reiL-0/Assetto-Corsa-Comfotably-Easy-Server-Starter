@@ -93,7 +93,17 @@ def unsaved_race_finish(d: Path, now: float, max_age: float = 300) -> bool:
     return any(now - max_age <= at <= now and at > saved for at in ats)   # (a marker from the future, or inf, never blocks)
 
 
-def _finish_cut(path: Path, laps: list[dict]) -> tuple[int, set[str] | None] | None:
+def _add_credited(path: Path, data: dict) -> None:
+    """The laps the manager credited for a driver swap (app/lapcredit.py, `<result>.lapcredit`) join the file's own, at their place in time."""
+    try:
+        extra = [{"CarId": c["car_id"], "DriverGuid": c["guid"], "DriverName": c["name"], "LapTime": int(c["ms"]), "Timestamp": int(c["at"]), "Cuts": 0}
+                 for c in json.loads(path.with_suffix(".lapcredit").read_text())]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    data["Laps"] = sorted(data.get("Laps", []) + extra, key=lambda lap: lap.get("Timestamp") or 0)
+
+
+def _finish_cut(path: Path, laps: list[dict], team: dict[str, str] | None = None) -> tuple[int, set[str] | None] | None:
     """The race is long in acServer and the manager decides when it ends, so the cars keep lapping after the chequered flag and acServer would rank them on those laps. -> the session time
     (ms) at which the winner completed the distance: every car's race ends at its first lap completed from then on, and the SteamIDs that were connected at the flag (None = unknown: nobody is left out). None = nothing to cut. The flag a result file belongs to is the last one
     before it was written, unless another race result was written in between (that one took it)."""
@@ -113,7 +123,7 @@ def _finish_cut(path: Path, laps: list[dict]) -> tuple[int, set[str] | None] | N
         return None
     seen, stamps = Counter(), []
     for lap in laps:
-        g = lap.get("DriverGuid")
+        g = (team or {}).get(lap.get("DriverGuid"), lap.get("DriverGuid"))
         if g and (lap.get("LapTime") or 0) > 0:   # (the laps apply_penalties counts)
             seen[g] += 1
             if seen[g] == n:
@@ -230,6 +240,7 @@ def _resolve_placeholders(data: dict, guid_fallback: Callable[[], dict[str, str]
 def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | None = None) -> dict:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     _resolve_placeholders(data, guid_fallback)
+    _add_credited(path, data)
     session_type = data.get("Type", "").capitalize()   # (acServer writes RACE / QUALIFY / PRACTICE)
     is_race = session_type == "Race"
 
@@ -289,7 +300,7 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
         for i, e in enumerate(classification):
             e["position"] = i + 1
 
-    cut = _finish_cut(path, data.get("Laps", [])) if is_race else None
+    cut = _finish_cut(path, data.get("Laps", []), team) if is_race else None
     if cut is not None:
         _cut_after_finish(data, classification, *cut, team=team)
 
