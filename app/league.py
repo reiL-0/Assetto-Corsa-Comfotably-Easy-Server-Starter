@@ -172,6 +172,11 @@ def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> Member
     for k in ("team", "car"):   # same for these two: a write that does not name them (the Grid roster feed sends name and team only) leaves them as they are
         if old and k not in body.model_fields_set:
             fields[k] = getattr(old, k)
+    if fields["number"] and not fields["non_racing"] and (old is None or old.number != fields["number"]):   # a number is one car's on the board ("07" and "7" are the same number); the one already saved may stay, and a car that does not race holds none
+        taken = sess.exec(select(LeagueMember).where(LeagueMember.championship_id == championship_id, LeagueMember.guid != body.guid, LeagueMember.non_racing == False, LeagueMember.number != "")).all()  # noqa: E712
+        same = lambda n: n.lstrip("0") or "0"   # (text compare: whatever an old row holds cannot raise)
+        if any(same(m.number) == same(fields["number"]) for m in taken):
+            raise HTTPException(409, f"number taken: {same(fields['number'])} is another driver's on this roster")
     if fields["fixed_setup"] and not (content.setups_dir() / f"{fields['fixed_setup']}.ini").is_file():
         raise HTTPException(400, f"setup not uploaded: {fields['fixed_setup']}")
     m = sess.merge(LeagueMember(championship_id=championship_id, **fields))
