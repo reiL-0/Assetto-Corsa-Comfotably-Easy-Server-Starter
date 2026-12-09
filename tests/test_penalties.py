@@ -541,3 +541,31 @@ def test_the_systems_own_drive_throughs_never_served_are_capped_seconds_on_the_r
         got = {p.driver_guid: (p.value, p.reason) for p in sess.exec(select(Penalty).where(Penalty.server_id == sid)).all()}
         assert got[A][0] == 10000 and "Disco naranja" in got[A][1]
         assert got[B][0] == 10000 and "VSC / FCY" in got[B][1], "25 s capped at the rulebook's 10 s"
+
+
+def test_live_time_penalty_waits_for_the_result_and_keeps_the_director():
+    """A +N s the director gave from the live table (LiveDue) becomes ONE time Penalty on the Race result with his seconds and name, uncapped; a driver who is not in the result expires; counting again does nothing."""
+    from sqlmodel import select
+
+    from app.models import Championship, LiveDue, Server
+    from app.stewards.auto import live_penalties
+    sid, filename = _sid_and_file("live-due.json")
+    parsed = parse_result_file(_result(sid, filename))
+    with Session(engine) as sess:
+        server = sess.get(Server, sid)
+        server.session = {**(server.session or {}), "rulebook_snapshot": {"neutralization": {"max_auto_time_penalty_s": 5}}}   # a cap that must NOT touch a person's decision
+        sess.add(server)
+        league = Championship(name="Live dues")
+        sess.add(league)
+        sess.flush()
+        sess.add(ChampionshipEvent(championship_id=league.id, server_id=sid, filename=filename, rulebook_snapshot=server.session["rulebook_snapshot"]))
+        sess.add(LiveDue(server_id=sid, driver_guid=A, seconds=30, ts=100, reason="Contacto", created_by="ana"))
+        sess.add(LiveDue(server_id=sid, driver_guid="76561190000000099", seconds=10, ts=100, created_by="ana"))   # not in the result
+        sess.add(LiveDue(server_id=sid, driver_guid=B, seconds=10, ts=500, created_by="ana"))   # after this race ended
+        sess.commit()
+        assert live_penalties(sess, league, sid, filename, parsed, 200, 0) == 1
+        sess.commit()
+        pen = sess.exec(select(Penalty).where(Penalty.server_id == sid)).one()
+        assert (pen.driver_guid, pen.kind, pen.value, pen.created_by, pen.reason) == (A, "time", 30000, "ana", "Contacto")
+        assert {d.driver_guid: d.state for d in sess.exec(select(LiveDue)).all() if d.server_id == sid} == {A: "applied", "76561190000000099": "expired", B: "due"}
+        assert live_penalties(sess, league, sid, filename, parsed, 200, 0) == 0

@@ -42,7 +42,7 @@ from app.services import server_service
 from app.auth import CurrentUser, require, require_any
 from app.config import settings
 from app.db import SessionDep, engine
-from app.models import GiveBackDue, LeagueMember, NeutralDue, Server, Setting
+from app.models import GiveBackDue, LeagueMember, LiveDue, NeutralDue, Server, Setting
 from app.results import unsaved_race_finish, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
@@ -81,7 +81,10 @@ class FlagIn(BaseModel):
 
 class PenaltyIn(BaseModel):
     car_id: int = Field(ge=0, le=255)
-    laps: int = Field(default=3, ge=1, le=LAPS_MAX)
+    kind: Literal["dt", "time"] = "dt"   # dt = the drive-through (what old panels send: no kind); time = +`seconds` on the race result
+    laps: int = Field(default=3, ge=1, le=LAPS_MAX)   # dt: laps to serve it
+    seconds: int = Field(default=0, ge=0, le=600)   # time: the seconds added to the result
+    reason: str = Field(default="", max_length=120)
 
 
 class PitIn(BaseModel):
@@ -1897,11 +1900,25 @@ def auto_caution(server_id: int, rc, car: int) -> None:
 
 
 @control_router.post("/penalties", status_code=201)
-def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep) -> dict:
+def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep, user: CurrentUser) -> dict:
     inst, rc = _control(server_id, sess)
     car = inst.acsp.cars.get(body.car_id)
     if not car:
         raise HTTPException(409, "that car is not on the server")
+    if body.kind == "time":
+        if body.seconds < 1:
+            raise HTTPException(422, "a time penalty is 1 to 600 seconds")
+        guid = str(car.get("driver_guid") or "")
+        if not guid:
+            raise HTTPException(409, "that car has no Steam ID: no penalty can be written")
+        why = body.reason.strip() or "Sanción en vivo del director"
+        sess.add(LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), seconds=body.seconds, reason=why, created_by=user.username))
+        sess.commit()
+        raceaudit.record(server_id, "live_due_saved", due={"driver_guid": guid, "seconds": body.seconds, "reason": why, "by": user.username}, executed=True)
+        name = car.get("driver_name") or "#" + str(body.car_id)
+        _say(rc, f"{name}: {why} · +{body.seconds} s al resultado", "penalty")
+        _say(rc, f"SANCIÓN: +{body.seconds} s al resultado · {why}", "penalty", body.car_id)
+        return {"kind": "time", "car_id": body.car_id, "seconds": body.seconds}
     p = rc.add_penalty(body.car_id, body.laps)
     _say(rc, f"DRIVE-THROUGH para {car.get('driver_name') or '#' + str(body.car_id)}: pasa por boxes en {body.laps} vueltas", "penalty")
     return p

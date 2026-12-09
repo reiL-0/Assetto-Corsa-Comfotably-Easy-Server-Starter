@@ -288,6 +288,24 @@ class GiveBackDue(SQLModel, table=True):
     created_by: str = "auto"
 
 
+class LiveDue(SQLModel, table=True):
+    """A time penalty the director gives from the live table (app/racecontrol.py `add_penalty`, kind `time`; later also the stop and go that was not served). The result of the race is not there yet while it
+    happens, so it waits here: the first Race result of the server counted after `ts` turns it into a time `Penalty` with the director's name and seconds, uncapped (app/stewards/auto.py `live_penalties`)."""
+
+    __tablename__ = "live_dues"
+
+    id: int | None = Field(default=None, primary_key=True)
+    server_id: int = Field(index=True)
+    driver_guid: str
+    driver_name: str = ""
+    ts: float  # unix seconds
+    kind: str = "time"  # time (the director's +N s) | stopgo (a stop and go that was never served)
+    seconds: int
+    reason: str = ""
+    created_by: str = ""
+    state: str = "due"  # due | applied | expired (its race was counted without the driver)
+
+
 class NeutralDue(SQLModel, table=True):
     """A time penalty of a VSC / FCY (app/live/racecontrol.py `_queue_neutral_due`): the severe level of a VSC by sectors, or an FCY whose delta was still negative when the green came. The result of the race
     is not there yet while it happens, so it waits here: the first Race result of the server counted after `ts` turns the dues of each driver into ONE time `Penalty` on that result

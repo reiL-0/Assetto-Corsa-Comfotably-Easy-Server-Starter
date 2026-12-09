@@ -13,7 +13,7 @@ from sqlalchemy import update
 from sqlmodel import Session, select
 
 from app.live.raceaudit import record
-from app.models import Championship, ChampionshipEvent, CutDue, DrsDue, Event, FlagDue, GiveBackDue, NeutralDue, Notice, Penalty, ResultClose, Server
+from app.models import Championship, ChampionshipEvent, CutDue, DrsDue, Event, FlagDue, GiveBackDue, LiveDue, NeutralDue, Notice, Penalty, ResultClose, Server
 from app.results import non_racing_for
 from app.rulebook import CutRule, Rulebook, effective
 
@@ -134,6 +134,28 @@ def give_back_penalties(sess: Session, c: Championship, server_id: int, filename
             _audit_proposal(sess, server_id, "give_back_penalty", rb, driver_guid=due.driver_guid, filename=filename,
                    original_seconds=due.seconds, final_seconds=seconds, cap=rb.neutralization.max_auto_time_penalty_s,
                    source=due.created_by)
+            made += 1
+        due.state = "applied"
+        sess.add(due)
+    return made
+
+
+def live_penalties(sess: Session, c: Championship, server_id: int, filename: str, parsed: dict, finished_at: float, since: float) -> int:
+    """The time penalties the director gave from the live table (`LiveDue`, written while the race ran): each still-due one of this server becomes ONE time `Penalty` on this Race result (`auto_key` = live:<id>),
+    with the director's seconds and name (never capped: a person decided it). A driver who is not in the result expires his dues. Does not commit; returns how many penalties were made."""
+    if parsed["type"] != "Race" or sess.get(ResultClose, (server_id, filename)):
+        return 0
+    racing = _racing(parsed, non_racing_for(sess, server_id, filename))
+    made = 0
+    for due in sess.exec(select(LiveDue).where(LiveDue.server_id == server_id, LiveDue.state == "due", LiveDue.ts >= since, LiveDue.ts <= finished_at).order_by(LiveDue.ts)).all():
+        if due.driver_guid not in racing:
+            due.state = "expired"
+            sess.add(due)
+            continue
+        key = f"live:{due.id}"
+        if not sess.exec(select(Penalty.id).where(Penalty.server_id == server_id, Penalty.filename == filename, Penalty.driver_guid == due.driver_guid, Penalty.auto_key == key)).first():
+            sess.add(Penalty(server_id=server_id, filename=filename, driver_guid=due.driver_guid, kind="time", value=due.seconds * 1000, created_by=due.created_by or "director", auto_key=key,
+                             reason=due.reason or "Sanción en vivo"))
             made += 1
         due.state = "applied"
         sess.add(due)
