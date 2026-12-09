@@ -52,9 +52,9 @@ class MemberIn(BaseModel):
     name: str = Field(default="", max_length=60)
     team: str = Field(default="", max_length=60)
     car: str = Field(default="", max_length=80)
-    exempt: bool = False
+    exempt: bool | None = None   # an admin lets this driver in whatever the practice requirement says; None = keep what is saved (False for a new driver)
     elo_exempt: bool | None = None   # not held to an ELO requirement (invited driver); None = keep what is saved
-    non_racing: bool = False  # safety car, race director, caster: on the entry list, but not racing
+    non_racing: bool | None = None  # safety car, race director, caster: on the entry list, but not racing; None = keep what is saved (False for a new driver)
     in_pits: bool | None = None   # with non_racing: director / caster, spectator slot (start in the pits, not on the grid); False = the pace car, in front; None = keep what is saved (an older panel does not send it)
     number: str | None = Field(default=None, pattern=r"^[0-9]{0,3}$")   # the driver's number, 0-3 ASCII digits as text; None = keep what is saved (an older panel does not send it); "" = clear it
     skin: str | None = Field(default=None, max_length=80)   # None = keep what is saved (an older panel does not send it); "" = clear it
@@ -65,6 +65,8 @@ class MemberIn(BaseModel):
 
 
 class MemberOut(MemberIn):
+    exempt: bool = False
+    non_racing: bool = False
     elo_exempt: bool = False
     in_pits: bool = False
     number: str = ""
@@ -164,9 +166,17 @@ def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> Member
     """Add a driver or update the one with that Steam ID."""
     c = _league(sess, championship_id, writing=True)
     fields, old = body.model_dump(), sess.get(LeagueMember, (championship_id, body.guid))
-    for k, empty in (("skin", ""), ("fixed_setup", ""), ("in_pits", False), ("number", ""), ("elo_exempt", False)):   # not sent = what was saved stays
+    for k, empty in (("skin", ""), ("fixed_setup", ""), ("in_pits", False), ("number", ""), ("elo_exempt", False), ("exempt", False), ("non_racing", False)):   # not sent = what was saved stays
         if fields[k] is None:
             fields[k] = getattr(old, k) if old else empty
+    for k in ("team", "car"):   # same for these two: a write that does not name them (the Grid roster feed sends name and team only) leaves them as they are
+        if old and k not in body.model_fields_set:
+            fields[k] = getattr(old, k)
+    if fields["number"] and not fields["non_racing"] and (old is None or old.number != fields["number"]):   # a number is one car's on the board ("07" and "7" are the same number); the one already saved may stay, and a car that does not race holds none
+        taken = sess.exec(select(LeagueMember).where(LeagueMember.championship_id == championship_id, LeagueMember.guid != body.guid, LeagueMember.non_racing == False, LeagueMember.number != "")).all()  # noqa: E712
+        same = lambda n: n.lstrip("0") or "0"   # (text compare: whatever an old row holds cannot raise)
+        if any(same(m.number) == same(fields["number"]) for m in taken):
+            raise HTTPException(409, f"number taken: {same(fields['number'])} is another driver's on this roster")
     if fields["fixed_setup"] and not (content.setups_dir() / f"{fields['fixed_setup']}.ini").is_file():
         raise HTTPException(400, f"setup not uploaded: {fields['fixed_setup']}")
     m = sess.merge(LeagueMember(championship_id=championship_id, **fields))
