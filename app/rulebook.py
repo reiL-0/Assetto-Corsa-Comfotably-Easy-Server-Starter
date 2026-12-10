@@ -13,8 +13,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
+from app.ladder import check_step
 from app.models import DEFAULT_POINTS_SYSTEM, Championship
 
 SCHEMA_VERSION = 1
@@ -59,7 +60,7 @@ class CutRule(_Strict):
     are capped by the same rulebook's neutralization.max_auto_time_penalty_s.
     """
 
-    ladder: list[Annotated[int, Field(ge=0, le=600)]] | None = Field(default=None, min_length=1, max_length=10)
+    ladder: list[Annotated[int, AfterValidator(check_step)]] | None = Field(default=None, min_length=1, max_length=10)
     dt_fixed_s: int | None = Field(default=None, ge=1, le=600)   # None = 10 s
     tolerance: int = Field(default=0, ge=0, le=1000)
     cuts_per_step: int = Field(ge=1, le=100)
@@ -111,7 +112,7 @@ class BlueRule(_Strict):
     yield_s: int = Field(default=15, ge=3, le=120)
     pace_margin_pct: float = Field(default=0.7, ge=0, le=10, allow_inf_nan=False)
     pace_laps: int = Field(default=3, ge=2, le=10)
-    ladder: list[Annotated[int, Field(ge=0, le=600)]] = Field(default_factory=lambda: [0, 5], max_length=10)
+    ladder: list[Annotated[int, AfterValidator(check_step)]] = Field(default_factory=lambda: [0, 5], max_length=10)
     unserved_s: int = Field(default=10, ge=1, le=60)
     mode: Literal["time", "corners", "laps"] = "time"   # what counts down the permission: `yield_s` seconds, `yield_corners` corners driven, `yield_laps` times over the line
     yield_corners: int = Field(default=3, ge=1, le=40)
@@ -123,7 +124,7 @@ class BlueRule(_Strict):
         return _without(handler(self), {"mode": "time", "yield_corners": 3, "yield_laps": 1, "room_m": 0})
 
 
-_Ladder = list[Annotated[int, Field(ge=0, le=600)]]   # a sanction ladder: 0 = a drive-through, N = N seconds on the result; the last step repeats; empty = no sanction
+_Ladder = list[Annotated[int, AfterValidator(check_step)]]   # a sanction ladder: 0 = a drive-through, N = N seconds on the result; the last step repeats; empty = no sanction
 
 
 class YellowRule(_Strict):

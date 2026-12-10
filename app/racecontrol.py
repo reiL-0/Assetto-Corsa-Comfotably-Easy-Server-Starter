@@ -44,9 +44,10 @@ from app.config import settings
 from app.db import SessionDep, engine
 from app.models import GiveBackDue, LeagueMember, LiveDue, NeutralDue, Server, Setting
 from app.results import unsaved_race_finish, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
+from app.ladder import STOPGO_MAX_S, describe
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
-from app.live.racecontrol import RaceControl, GRACE_DEFAULT, GRACE_MAX, GRACE_MIN, LAPS_MAX, STOPGO_MAX_S, NEXT_SESSION_DELAY, PACE_CAR_KMH, PACE_MAX, PACE_MIN, RACE_TYPE, TOL_DEFAULT, TOL_MAX, _lock, flag_rules_of, flag_rules_peek, flag_rules_stale, cut_rule_of, drs_rule_of, drs_rule_peek, drs_rule_stale, flag_modes_of, flag_modes_peek, flag_modes_stale, give_back_rule_of, give_back_rule_peek, give_back_rule_stale, speed_kmh, state_of
+from app.live.racecontrol import RaceControl, GRACE_DEFAULT, GRACE_MAX, GRACE_MIN, LAPS_MAX, NEXT_SESSION_DELAY, PACE_CAR_KMH, PACE_MAX, PACE_MIN, RACE_TYPE, TOL_DEFAULT, TOL_MAX, _lock, flag_rules_of, flag_rules_peek, flag_rules_stale, cut_rule_of, drs_rule_of, drs_rule_peek, drs_rule_stale, flag_modes_of, flag_modes_peek, flag_modes_stale, give_back_rule_of, give_back_rule_peek, give_back_rule_stale, speed_kmh, state_of
 from app.servers import _get
 
 log = logging.getLogger("acmanager.racecontrol")
@@ -177,23 +178,17 @@ def _flag_messages(inst, rc) -> None:
             _say(rc, "DRIVE-THROUGH PENDIENTE: una parada no cuenta · pasa por boxes sin detenerte", "penalty", car)
         elif o["msg"] != "offence":
             continue
-        elif kind == "blue" and step == 0:
-            laps = o["laps"]
-            _say(rc, f"PENALIZACIÓN: no cediste el paso a la bandera azul · drive-through ({laps} vueltas)", "penalty", car)
         elif kind == "blue":
-            _say(rc, f"PENALIZACIÓN: no cediste el paso a la bandera azul · +{step} s", "penalty", car)
-        elif kind == "yellow" and step == 0:
-            laps = o["laps"]
-            _say(rc, f"PENALIZACIÓN: adelantar bajo bandera amarilla · drive-through ({laps} vueltas)", "penalty", car)
+            _say(rc, f"PENALIZACIÓN: no cediste el paso a la bandera azul · {describe(step, o['laps'])}", "penalty", car)
         elif kind == "yellow":
-            _say(rc, f"PENALIZACIÓN: adelantar bajo bandera amarilla · +{step} s", "penalty", car)
+            _say(rc, f"PENALIZACIÓN: adelantar bajo bandera amarilla · {describe(step, o['laps'])}", "penalty", car)
         elif kind == "pitspeed":
-            how = "drive-through" if step == 0 else f"+{step} s"
+            how = "drive-through" if step == 0 else describe(step, o["laps"])
             _say(rc, f"PENALIZACIÓN: exceso de velocidad en boxes · {o.get('kmh', '?')} km/h, límite {o.get('limit', '?')} · {how}", "penalty", car)   # (from the flag ledger)
         elif kind == "long_pit":
             _say(rc, f"PENALIZACIÓN: saliste antes de cumplir el long pit · drive-through ({o['laps']} vueltas)", "penalty", car)
         elif kind == "mandatory_pit":
-            how = "drive-through" if step == 0 else f"+{step} s"
+            how = "drive-through" if step == 0 else describe(step, o["laps"])
             _say(rc, f"PENALIZACIÓN: no hiciste la parada obligatoria · {how}", "penalty", car)
         elif kind == "meatball":
             _say(rc, f"PENALIZACIÓN: no reparaste el daño en boxes · drive-through ({o['laps']} vueltas)", "penalty", car)

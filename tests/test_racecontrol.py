@@ -575,7 +575,7 @@ def test_a_stop_and_go_counts_seconds_in_a_row_under_2_kmh_and_service_does_not_
     """The owner's rule: N seconds in a row under 2 km/h in the pit lane; 2 km/h or more sends the count back to 0; a tyre / fuel / repair service neither counts nor is the stop (the count waits at 0 and the time stood
     AFTER the service is what counts); a report gap is not time stood; served = lifted and settled."""
     rc = RaceControl()
-    rc.add_stopgo(3, 5, due_id=77)
+    rc.add_stopgo(3, 5, ref=77)
     t = 100.0
     def look(dt, kmh, svc=False):
         nonlocal t
@@ -596,8 +596,8 @@ def test_a_stop_and_go_counts_seconds_in_a_row_under_2_kmh_and_service_does_not_
     look(2, 0.0)
     assert look(3, 0.0) is None and 3 not in rc.stopgos, "5 s in a row: served and lifted"
     assert rc.take_stopgo_settled() == [(77, 3, True)] and rc.take_stopgo_settled() == []
-    rc.add_stopgo(3, 5, due_id=78)
-    rc.add_stopgo(3, 8, due_id=79)   # replaced: the first one is not owed any more
+    rc.add_stopgo(3, 5, ref=78)
+    rc.add_stopgo(3, 8, ref=79)   # replaced: the first one is not owed any more
     assert rc.take_stopgo_settled() == [(78, 3, False)]
     sg = rc.snapshot()["stopgo"]
     assert len(sg) == 1 and sg[0]["car_id"] == 3 and sg[0]["need"] == 8 and sg[0]["acc"] == 0.0

@@ -28,6 +28,7 @@ from copy import deepcopy
 from typing import NamedTuple
 
 from app.config import settings
+from app.ladder import STOPGO_MAX_S, decode_step
 from app.live import trackshape
 from app.live import (
     autoflags as flag_rules,
@@ -134,7 +135,6 @@ def load_rolling(server_id: int, inst: object, session: dict | None) -> None:
 FORMATION_LAPS = 0                # crossings after the first one at which the pace car gets the 'one to go' in a rolling start: 0 = at the first (the pit entry is before the line, so the formation lap that follows ends in the pits and the green comes at the next crossing)
 GO_ARM_FROM, GO_ARM_TO = 0.25, 0.75   # of a lap: after "one to go" the car that takes the restart has to be seen in this stretch before its next crossing can bring the green
 RACE_TYPE = 3                     # ACSP session_type of a race
-STOPGO_MAX_S = 60                 # the longest stop and go the director can give
 STOPGO_KMH = 2.0                  # a stop and go counts only while the car is slower than this (the owner's threshold); at 2 km/h or more the count goes back to 0
 STOPGO_GAP_S = 4.0                # two still readings further apart than this are not "seconds in a row" (a lost report must not count as time stood)
 DT_STOP_KMH = 5.0                 # a car this slow in the pit lane has stopped: a stop (tyres, fuel, repairs) is not a drive-through
@@ -1181,17 +1181,31 @@ class RaceControl:
             self._bump()
             return p
 
-    def add_stopgo(self, car_id: int, seconds: int, due_id: int) -> dict:
+    def add_stopgo(self, car_id: int, seconds: int, ref=None, merge: bool = False) -> dict:
         """A stop and go of `seconds`: served by standing still in the pit lane that long IN A ROW (under STOPGO_KMH; a service of tyres / repairs / fuel neither counts nor spoils it: _stopgo_step).
-        `due_id` is its LiveDue (+seconds on the result if it is never served). One per car: a second one replaces the first (the route settled the old due before)."""
+        `ref` says what is owed if it is never served: an int = the director's `LiveDue`; ("flag" | "cut", key) = the ledger row of an automatic offence (closed through `_flag_served` / `_cut_served`);
+        None = nothing (practice, qualifying). The director's replaces the car's stop and go (the old one is lifted); an automatic one (`merge`) joins it: the longest of the two is stood, and standing it serves both."""
         with _lock:
             old = self.stopgos.get(car_id)
-            if old:
-                self.stopgo_settled.append((old["due"], car_id, False))   # (the one it replaces is not owed any more)
-            sg = {"id": next(_penalty_ids), "car_id": car_id, "need": seconds, "acc": 0.0, "last": None, "due": due_id}
+            refs = [ref] if ref is not None else []
+            if old and merge:
+                seconds, refs = max(seconds, old["need"]), old["refs"] + refs
+            elif old:
+                self._stopgo_close(old, False)   # (the one it replaces is not owed any more)
+            sg = {"id": next(_penalty_ids), "car_id": car_id, "need": seconds, "acc": 0.0, "last": None, "refs": refs}
             self.stopgos[car_id] = sg
             self._bump()
             return sg
+
+    def _stopgo_close(self, sg: dict, served: bool) -> None:
+        """A stop and go ended (served, or lifted by the director): what it owed is closed. Under the lock."""
+        for ref in sg["refs"]:
+            if isinstance(ref, int):
+                self.stopgo_settled.append((ref, sg["car_id"], served))
+            elif ref[0] == "flag":
+                _flag_served.add(ref[1])
+            else:
+                _cut_served.add(ref[1])
 
     def _stopgo_step(self, car_id: int, now: float, kmh: float | None, svc: bool) -> None:
         """One pit-lane report of a car that owes a stop and go (under the lock). Service (`svc`): the count is 0 and waits, so the time stood AFTER the service is what counts; a speed of STOPGO_KMH or more, or a reading
@@ -1207,7 +1221,7 @@ class RaceControl:
             sg["last"] = now
             if sg["acc"] >= sg["need"]:
                 del self.stopgos[car_id]
-                self.stopgo_settled.append((sg["due"], car_id, True))
+                self._stopgo_close(sg, True)
                 self.audit("stopgo_served", car=car_id, seconds=sg["need"], executed=True)
         self._bump()
 
@@ -1221,7 +1235,7 @@ class RaceControl:
             for car, sg in list(self.stopgos.items()):   # (a stop and go lifted by the director: its due is settled as not owed)
                 if sg["id"] == penalty_id:
                     del self.stopgos[car]
-                    self.stopgo_settled.append((sg["due"], car, False))
+                    self._stopgo_close(sg, False)
                     self._bump()
                     return True
             n = len(self.penalties)
@@ -1650,29 +1664,35 @@ class RaceControl:
             self.audit("flag_offence", flag=kind, car=car, driver=guid, seq=n, step=None, executed=False, **info)
             return False
         step = ladder[min(n - 1, len(ladder) - 1)]
+        kind_s, val = decode_step(step, CUT_DT_LAPS)   # ("time", s) | ("dt", laps) | ("stopgo", s)
         if len(_flag_dues_pending) >= MAX_FLAG_DUES_PENDING:   # (nowhere to write it down: nobody is sanctioned for what could not be recorded)
             log.error("flags: pending ledger full; offence dropped: %s car %s", kind, car)
             self.flag_count[(guid, kind)] = n - 1
             return False
-        if step == 0 and not any(c == car for c, _ in self.dt_open.values()) and not any(c == car for c, _ in self.drs_dt_open.values()) \
-                and not any(c == car for c, _ in self.flag_dt_open.values()) and not any(p["car_id"] == car for p in self.penalties):
-            self.add_penalty(car, CUT_DT_LAPS)
-        if not self._is_race():   # practice / qualifying: the offence is a live drive-through (and counts for the conduct); no due is queued, or it would become a time penalty on the RACE result of the same event
-            if not any(c == car for c, _ in self.dt_open.values()) and not any(c == car for c, _ in self.drs_dt_open.values()) \
-                    and not any(c == car for c, _ in self.flag_dt_open.values()) and not any(p["car_id"] == car for p in self.penalties):
+        busy = any(c == car for c, _ in self.dt_open.values()) or any(c == car for c, _ in self.drs_dt_open.values()) \
+            or any(c == car for c, _ in self.flag_dt_open.values()) or any(p["car_id"] == car for p in self.penalties)
+        if kind_s == "dt" and not busy:
+            self.add_penalty(car, val)
+        if not self._is_race():   # practice / qualifying: the offence is live (a drive-through, or the stop and go) and counts for the conduct; no due is queued, or it would become a time penalty on the RACE result of the same event
+            if kind_s == "stopgo":
+                self.add_stopgo(car, val, merge=True)
+            elif kind_s == "time" and not busy:   # (practice / qualifying: seconds cannot be served live; the offence is a drive-through)
                 self.add_penalty(car, CUT_DT_LAPS)
             self.audit("flag_offence", flag=kind, car=car, driver=guid, seq=n, step=step, executed=True, persistence="live_only", **info)
-            self.flag_new.append({"msg": "offence", "kind": kind, "car": car, "seq": n, "step": 0, "laps": CUT_DT_LAPS})
+            self.flag_new.append({"msg": "offence", "kind": kind, "car": car, "seq": n, "step": step if kind_s != "time" else 0, "laps": val if kind_s == "dt" else CUT_DT_LAPS})
             if conduct:
                 self.conduct_add(guid, car)
             self._bump()
             return True
         key = (self.server_id, self.cuts_session_key, guid, kind, n)
-        _flag_dues_pending[key] = dict(server_id=self.server_id, session_key=self.cuts_session_key, driver_guid=guid, kind=kind, seq=n, seconds=rule.get("unserved_s", 10) if step == 0 else step, ts=time.time())
-        if step == 0:
+        unserved = rule.get("unserved_s", 10)
+        _flag_dues_pending[key] = dict(server_id=self.server_id, session_key=self.cuts_session_key, driver_guid=guid, kind=kind, seq=n, seconds=val if kind_s == "time" else unserved, ts=time.time())
+        if kind_s == "dt":
             self.flag_dt_open[key] = (car, self.clock.time())
+        elif kind_s == "stopgo":
+            self.add_stopgo(car, val, ("flag", key), merge=True)
         self.audit("flag_offence", flag=kind, car=car, driver=guid, seq=n, step=step, executed=True, **info)
-        self.flag_new.append({"msg": "offence", "kind": kind, "car": car, "seq": n, "step": step, "laps": CUT_DT_LAPS})
+        self.flag_new.append({"msg": "offence", "kind": kind, "car": car, "seq": n, "step": step, "laps": val if kind_s == "dt" else CUT_DT_LAPS})
         if conduct:
             self.conduct_add(guid, car)
         self._bump()
@@ -2383,9 +2403,11 @@ class RaceControl:
                 size, ladder = rule["max"] + 1, rule["ladder"]
                 total = max(self.cuts_client.get(car, 0), self.cuts_server.get(car, 0))
                 for round_no in range(self.cuts_emitted.get(driver_guid, 0) + 1, total // size + 1):
+                    step = ladder[min(round_no - 1, len(ladder) - 1)]
+                    kind_s, val = decode_step(step, CUT_DT_LAPS)
                     row = dict(server_id=self.server_id, session_key=self.cuts_session_key,
                                driver_guid=driver_guid, round=round_no,
-                               seconds=ladder[min(round_no - 1, len(ladder) - 1)], ts=self.cuts_at.get(driver_guid, time.time()))
+                               seconds=val if kind_s == "time" else 0, ts=self.cuts_at.get(driver_guid, time.time()))   # (0 = not seconds: a drive-through or a stop and go, charged dt_fixed_s if never served)
                     live_only = getattr(rule, "live_only", False) or not self._is_race()   # (practice / qualifying: the same ladder, only live: nothing is queued for a result)
                     if not live_only and len(_cut_dues_pending) >= MAX_CUT_DUES_PENDING:
                         log.error("cuts: pending ledger full; round could not be queued: %s", row)
@@ -2395,15 +2417,17 @@ class RaceControl:
                         _cut_dues_pending[key] = row
                     self.cuts_emitted[driver_guid] = round_no
                     self.conduct_add(driver_guid, car)
-                    if row["seconds"] == 0:   # a drive-through step: one penalty per car at a time (a single pit pass serves them all)
+                    if kind_s == "dt":   # a drive-through step: one penalty per car at a time (a single pit pass serves them all)
                         if not any(c == car for c, _ in self.dt_open.values()):
-                            self.add_penalty(car, CUT_DT_LAPS)
+                            self.add_penalty(car, val)
                         self.dt_open[key] = (car, self.clock.time())
                         if live_only:
                             self._manual_dt_keys.add(key)
+                    elif kind_s == "stopgo":
+                        self.add_stopgo(car, val, None if live_only else ("cut", key), merge=True)
                     # Manual sessions only execute zero-second (DT) steps live;
                     # positive seconds are counter-only and never reach results.
-                    self.audit("cuts_due", due=row, executed=True, persistence="live_only" if live_only else "pending")
+                    self.audit("cuts_due", due=row, step=step, executed=True, persistence="live_only" if live_only else "pending")
             if n > 0:
                 self.audit("cuts", car=car, count=book[car], added=n, from_client=from_client, executed=True)
                 self._bump()

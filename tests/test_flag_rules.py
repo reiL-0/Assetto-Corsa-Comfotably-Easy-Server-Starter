@@ -347,3 +347,32 @@ def test_two_system_drive_throughs_on_one_car_are_one_on_the_car_and_one_pass_se
     rc.report_pit(5, True, now=t, kmh=70.0)
     rc.report_pit(5, False, now=t + 20)
     assert {k[3] for k in rcmod.pending_flag_served()} == {"neutral_dt", "meatball"}, "one pass serves both: nothing is charged twice"
+
+
+def test_a_ladder_step_can_be_a_stop_and_go_or_a_drive_through_with_its_laps():
+    """app/ladder.py: [N] (stored -N) is a stop and go the car serves standing still in the pit lane; {N} (stored 1000+N) is a drive-through with N laps; a time step is +N s. Whatever is not served costs the rule's
+    unserved_s: serving the stop and go closes its due (`_flag_served`), exactly like a served drive-through."""
+    from app.ladder import check_step, decode_step
+    assert [decode_step(v) for v in (5, 0, -10, 1003)] == [("time", 5), ("dt", 3), ("stopgo", 10), ("dt", 3)]
+    for bad in (-61, 601, 1000, 1006):
+        try:
+            check_step(bad)
+            raise AssertionError(f"{bad} is not a step")
+        except ValueError:
+            pass
+    rcmod._flag_dues_pending.clear(); rcmod._flag_served.clear()
+    rc = rc_with()
+    rc.audit_guids[1] = "G1"
+    ladder = {"ladder": [-5, -8, 1002], "unserved_s": 12}
+    assert rc._flag_sanction("blue", 1, ladder, 1000.0) and rc.stopgos[1]["need"] == 5 and rc.penalties == []
+    due = next(iter(rcmod._flag_dues_pending.values()))
+    assert due["seconds"] == 12 and due["kind"] == "blue", "a stop and go not served costs unserved_s, as a drive-through does"
+    assert rc._flag_sanction("blue", 1, ladder, 1001.0) and rc.stopgos[1]["need"] == 8 and len(rc.stopgos[1]["refs"]) == 2, "a second offence while the first is open: one stop, the longest, serving both"
+    assert rc._flag_sanction("blue", 1, ladder, 1002.0) and [p["laps"] for p in rc.penalties] == [2], "{2}: a drive-through of 2 laps"
+    for t in range(10, 20):   # 1 s apart, standing still: 8 s in a row serve it
+        rc.report_pit(1, True, now=float(t), kmh=0.0)
+    assert 1 not in rc.stopgos and len(rcmod._flag_served) == 2, "served: both dues are closed"
+    rcmod._flag_dues_pending.clear(); rcmod._flag_served.clear()
+    q = RaceControl(session_ref={"session_type": 1})   # practice: the same ladder, only live (nothing queued for a result)
+    q.audit_guids[1] = "G1"
+    assert q._flag_sanction("blue", 1, {"ladder": [-5]}, 1000.0) and q.stopgos[1]["need"] == 5 and not rcmod._flag_dues_pending
