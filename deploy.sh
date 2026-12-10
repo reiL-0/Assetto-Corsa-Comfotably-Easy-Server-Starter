@@ -38,7 +38,7 @@ if [ "$ENV" = prod ] && [ "${DEPLOY_SKIP_STAGING:-}" != 1 ]; then
 fi
 STAGE=$(ssh "$HOST" 'mktemp -d /tmp/stage-acm.XXXXXX')   # one folder per run
 git archive $TREEH app pyproject.toml | ssh "$HOST" "tar -x -C $STAGE"   # the hash computed above, not HEAD again: what is sent is what is recorded
-ssh "$HOST" ENV="$ENV" REV="$REV" STAGE="$STAGE" TREEH="$TREEH" FORCE_PLAYERS="${DEPLOY_FORCE_PLAYERS:-0}" bash -s <<'REMOTE'
+ssh "$HOST" ENV="$ENV" REV="$REV" STAGE="$STAGE" TREEH="$TREEH" FORCE_PLAYERS="${DEPLOY_FORCE_PLAYERS:-0}" HEALTH_WAIT="${DEPLOY_HEALTH_WAIT:-20}" bash -s <<'REMOTE'
 set -euo pipefail
 if [ "$ENV" = prod ]; then ROOT=/opt/acm; UNIT=acm; PORT=8080; else ROOT=/opt/acm-staging; UNIT=acm-staging; PORT=8081; fi
 [ -d "$ROOT/app" ] || { echo "$ROOT no existe: corre ops/staging_setup.sh en la VPS primero." >&2; rm -rf "$STAGE"; exit 1; }
@@ -80,7 +80,7 @@ chown -R "$UNIT:$UNIT" "$APP/app" "$APP/DEPLOYED" "$APP/pyproject.toml"
 echo "4/5 reiniciando"
 systemctl restart "$UNIT"
 ok=0
-for i in $(seq 1 "${DEPLOY_HEALTH_WAIT:-20}"); do   # (seconds; prod takes ~65 s to boot since seal_new hashes all the installed content)
+for i in $(seq 1 "$HEALTH_WAIT"); do   # (seconds; prod takes ~65 s to boot since seal_new hashes all the installed content)
   sleep 1
   [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/healthz)" = 200 ] && { ok=1; break; }
 done
