@@ -1923,13 +1923,14 @@ def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep, user: Current
         guid = str(car.get("driver_guid") or "")
         if not guid:
             raise HTTPException(409, "that car has no Steam ID: no penalty can be written")
-        why = body.reason.strip() or "Stop & go no cumplido"
-        due = LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), kind="stopgo", seconds=body.seconds, reason=f"Stop & go no cumplido · {why}", created_by=user.username)
+        why = body.reason.strip()   # (what the director typed: empty is allowed, the notice then says only the penalty)
+        due = LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), kind="stopgo", seconds=body.seconds, reason="Stop & go no cumplido" + (f" · {why}" if why else ""), created_by=user.username)
         sess.add(due)
         sess.commit()
         sg = rc.add_stopgo(body.car_id, body.seconds, due.id)
         raceaudit.record(server_id, "live_due_saved", due={"driver_guid": guid, "kind": "stopgo", "seconds": body.seconds, "reason": why, "by": user.username}, executed=True)
-        _say(rc, f"STOP & GO {body.seconds} s · detente en boxes · {why}", "penalty", body.car_id)
+        # (the hub takes the first word as the title and the rest as the reason: «PENALIZACIÓN: motivo · castigo», like every other penalty notice)
+        _say(rc, f"PENALIZACIÓN: {why} · stop & go {body.seconds} s" if why else f"PENALIZACIÓN: stop & go {body.seconds} s · detente en boxes", "penalty", body.car_id)
         _settle_stopgos(sess, rc)   # (a stop and go this one replaced: its due is closed)
         return {"kind": "stopgo", "car_id": body.car_id, "seconds": body.seconds, "id": sg["id"]}
     p = rc.add_penalty(body.car_id, body.laps)
