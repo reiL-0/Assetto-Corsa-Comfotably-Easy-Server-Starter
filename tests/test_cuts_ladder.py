@@ -137,7 +137,7 @@ def test_legacy_rules_keep_their_calculation_and_notice(live):
         assert s.exec(select(Notice).where(Notice.server_id == sid)).one().value == 10000
 
 
-@pytest.mark.parametrize("ladder", [[], [-1], [601], [5] * 11])
+@pytest.mark.parametrize("ladder", [[], [-61], [601], [1006], [5] * 11])   # (-N is a stop and go of N s, 1001..1005 a drive-through with laps: app/ladder.py)
 def test_ladder_validation(ladder):
     with pytest.raises(ValidationError):
         rule(ladder=ladder)
@@ -542,3 +542,27 @@ def test_the_monitor_knows_without_a_thread_that_there_is_nothing_to_save(monkey
         assert not adapter.dues_pending(kind)
         monkeypatch.setattr(live, f"pending_{kind}_served", lambda: [("k",)])
         assert adapter.dues_pending(kind), "a served mark alone is written too"
+
+
+def test_a_cuts_round_can_be_a_stop_and_go_served_in_the_pit_lane(live, monkeypatch):
+    """A step of [-5] is a stop and go of 5 s: it is written as a due that costs dt_fixed_s when never served (seconds 0, like a drive-through), and standing still 5 s in a row in the pit lane closes it."""
+    sid, client, _ = live
+    _rule_of(monkeypatch, {"max": 3, "per": 1, "step": 5, "cap": 600, "ladder": [-5, 5]})
+    monkeypatch.setattr(live_rc, "_cut_served", set())
+    rc = live_rc.state_of(sid, True, client.session, create=True)
+    for _ in range(4):
+        live_rc.on_cuts(sid, client.session, 3, 1, True)
+    adapter.save_cut_dues()
+    assert [d.seconds for d in dues(sid)] == [0], "not seconds: a stop and go, charged dt_fixed_s if never served"
+    assert rc.stopgos[3]["need"] == 5 and rc.penalties == [], "a stop and go on the car, no drive-through"
+    for t in range(10, 17):
+        rc.report_pit(3, True, now=float(t), kmh=0.0)
+    assert 3 not in rc.stopgos and len(live_rc._cut_served) == 1, "served: the due is closed like a served drive-through"
+
+
+def test_the_rulebook_accepts_stop_and_go_and_drive_through_laps_and_refuses_the_rest():
+    ok = rule(ladder=[0, 5, -10, 1003])
+    assert ok.ladder == [0, 5, -10, 1003]
+    for bad in ([-61], [601], [1000], [1006], [-0]) if False else ([-61], [601], [1000], [1006]):
+        with pytest.raises(ValidationError):
+            rule(ladder=bad)

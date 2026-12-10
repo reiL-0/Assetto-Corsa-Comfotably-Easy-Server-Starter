@@ -569,3 +569,25 @@ def test_live_time_penalty_waits_for_the_result_and_keeps_the_director():
         assert (pen.driver_guid, pen.kind, pen.value, pen.created_by, pen.reason) == (A, "time", 30000, "ana", "Contacto")
         assert {d.driver_guid: d.state for d in sess.exec(select(LiveDue)).all() if d.server_id == sid} == {A: "applied", "76561190000000099": "expired", B: "due"}
         assert live_penalties(sess, league, sid, filename, parsed, 200, 0) == 0
+
+
+def test_a_race_no_league_counts_still_shows_its_live_sanctions_once():
+    """materialize_penalties: the director's +N s (LiveDue) of a race with no championship becomes a Penalty the first time the result is read; reading again does not repeat it."""
+    import os
+
+    from sqlmodel import select
+
+    from app.models import LiveDue
+    sid, name = _sid_and_file("nolg.json")
+    f = Path(settings.data_dir) / "instances" / str(sid) / "results" / name
+    t = f.stat().st_mtime
+    with Session(engine) as s:
+        s.add(LiveDue(server_id=sid, driver_guid=A, seconds=30, ts=t - 100, reason="Contacto", created_by="ana"))
+        s.commit()
+    url = f"{V}/servers/{sid}/results/{name}/parsed"
+    for _ in range(2):
+        parsed = api.get(url).json()
+        assert [e["driver_name"] for e in parsed["classification"]][:3] == ["B", "C", "A"]
+    with Session(engine) as s:
+        assert len(s.exec(select(Penalty).where(Penalty.server_id == sid, Penalty.filename == name)).all()) == 1
+    assert os.path.exists(f)
