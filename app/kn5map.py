@@ -229,7 +229,29 @@ def models(ini: Path) -> list[tuple[str, tuple[float, float, float]]]:
         elif "=" in line:
             k, _, v = line.partition("=")
             cur[k.strip().upper()] = v.strip()
-    return out
+    return _on_disk(ini.parent, out)
+
+
+def _on_disk(folder: Path, mods: list) -> list:
+    """A track made on Windows names its .kn5 in other letters than the file has (`aa_Talladega.kn5` for `aa_talladega.kn5`); on Linux that file «does not exist», and the pace bot lines and boxes were never read.
+    Each name becomes the one of the file that is really there: the exact one if it exists, else the only one that differs in case; none or several: as declared (nothing is guessed)."""
+    if not mods:
+        return mods
+    try:
+        names = [e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False)]
+    except OSError:
+        return mods
+    low: dict[str, list[str]] = {}
+    for n in names:
+        low.setdefault(n.casefold(), []).append(n)
+
+    def real(f: str) -> str:
+        if f in names:
+            return f
+        same = low.get(f.casefold(), [])
+        return same[0] if len(same) == 1 else f
+
+    return [(real(f), pos) for f, pos in mods]
 
 
 def png_size(p: Path) -> tuple[int, int] | None:

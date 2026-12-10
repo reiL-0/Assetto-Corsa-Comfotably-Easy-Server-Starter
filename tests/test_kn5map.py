@@ -164,3 +164,16 @@ def test_a_layout_with_spaces_serves_its_map_and_dot_dot_is_still_refused():
     assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/%2E%2E/map.png").status_code == 404
     assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk/x..y/map.png").status_code == 404
     assert api.get("/api/v1/servers/1/acsm/content/tracks/space_trk%0A/map.png").status_code == 404, "a name ending in a newline is no name"
+
+
+def test_models_names_the_file_that_is_on_disk(tmp_path):
+    """A track made on Windows says `aa_Talladega.kn5` for the file `aa_talladega.kn5`: on Linux it was «missing», so the pace bot never got its road or boxes."""
+    from app import kn5map
+    (tmp_path / "aa_talladega.kn5").write_bytes(b"x")
+    (tmp_path / "Exact.kn5").write_bytes(b"x")
+    (tmp_path / "exact.kn5").write_bytes(b"x")       # two that differ only in case: the declared one wins when it exists
+    (tmp_path / "Twin.kn5").write_bytes(b"x")
+    (tmp_path / "TWIN.kn5").write_bytes(b"x")        # two candidates for `twin.kn5`: nothing is guessed
+    ini = tmp_path / "models.ini"
+    ini.write_text("[MODEL_0]\nFILE=aa_Talladega.kn5\n[MODEL_1]\nFILE=Exact.kn5\n[MODEL_2]\nFILE=twin.kn5\n[MODEL_3]\nFILE=../aa_talladega.kn5\n[MODEL_4]\nFILE=gone.kn5\n")
+    assert [f for f, _ in kn5map.models(ini)] == ["aa_talladega.kn5", "Exact.kn5", "twin.kn5", "gone.kn5"]   # (the path with «..» was never a model)
