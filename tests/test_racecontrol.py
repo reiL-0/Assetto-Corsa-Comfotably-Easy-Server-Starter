@@ -134,7 +134,7 @@ def test_a_drive_through_is_listed_once_per_id_and_needs_a_car_on_the_server(liv
     steward = _client("steward")
     assert steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 9, "laps": 3}).status_code == 409
     p = steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "laps": 3})
-    assert p.status_code == 201 and p.json()["car_id"] == 3 and sent == [] and "DRIVE-THROUGH para Ana" in _notices(sid)[0]
+    assert p.status_code == 201 and p.json()["car_id"] == 3 and sent == [] and _notices(sid) == ["PENALIZACIÓN: drive-through (3 vueltas)"]
     assert steward.get(f"{V}/servers/{sid}/race-state").json()["penalties"] == [p.json()]
     assert steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "laps": 9}).status_code == 422
     assert steward.delete(f"{V}/servers/{sid}/race-control/penalties/{p.json()['id']}").status_code == 204

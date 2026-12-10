@@ -157,7 +157,6 @@ def _due_row(inst, car: int, creditors: list[int], seconds: int, now: float, by:
 
 
 def _due_notices(inst, rc, car: int, seconds: int) -> None:
-    _say(rc, f"{_name(inst, car)}: no devolvió la posición · +{seconds} s", "penalty")
     _say(rc, f"PENALIZACIÓN +{seconds} s: ventaja fuera de pista", "penalty", car)
 
 
@@ -338,9 +337,7 @@ def announce_neutral(rows: list[dict]) -> None:
         rc = state_of(r["server_id"], True, inst.acsp.session) if inst else None
         if not rc:
             continue
-        who = _name(inst, r["car"])
         why = "sectores en rojo bajo VSC" if r["kind"] == "vsc" else "ritmo de FCY no respetado al volver a verde"
-        _say(rc, f"{who}: {why} · +{r['seconds']} s al resultado", "penalty")
         _say(rc, f"SANCIÓN: +{r['seconds']} s al resultado · {why}", "penalty", r["car"])
 
 
@@ -513,16 +510,13 @@ def autoflags_tick(now: float) -> None:
         for d in rc.pass_tick(samples, speeds, mono, now):
             if not d["applied"]:
                 continue   # (the director's kill switch: only logged)
-            who = _name(inst, d["car"])
             if d["kind"] == "pass_open":
                 names = ", ".join(_name(inst, c) for c in d["passed"])
-                _say(rc, f"{who}: adelantó bajo {d['flag'].upper()} · devuelve la posición a {names}", "flag")
                 _say(rc, f"ADELANTASTE BAJO {d['flag'].upper()}: devuelve la posición a {names} · {d['seconds']} s", "flag", d["car"])
             elif d["kind"] == "pass_cleared":
-                _say(rc, f"{who}: devolvió la posición", "info")
+                _say(rc, "POSICIÓN DEVUELTA ✓", "race", d["car"])
             else:
                 pen = d["pen"]
-                _say(rc, f"{who}: no devolvió la posición bajo {d['flag'].upper()}" + (f" · DRIVE-THROUGH {pen['laps']} v." if pen["kind"] == "pits" else ""), "penalty")
                 if pen["kind"] == "pits":
                     _say(rc, f"PENALIZACIÓN: adelantar bajo {d['flag'].upper()} · drive-through ({pen['laps']} vueltas)", "penalty", d["car"])
         for d in rc.pace_tick(samples, speeds, mono, now, models):
@@ -532,7 +526,6 @@ def autoflags_tick(now: float) -> None:
                 pen = d["pen"]
                 flag = d["flag"].upper()
                 how = f"iba {abs(d['delta_s']):.2f} s más rápido de lo permitido" if d["kind"] == "delta" else f"{d['speed_kmh']} km/h"   # (the delta is the time ahead of the allowed pace: said in plain words)
-                _say(rc, f"{_name(inst, d['car'])}: no respetó el ritmo de {flag}: {how}" + (f" · DRIVE-THROUGH {pen['laps']} v." if pen["kind"] == "pits" else ""), "penalty")
                 if pen["kind"] == "pits":
                     _say(rc, f"PENALIZACIÓN: no respetaste el ritmo de {flag} ({how}) · drive-through ({pen['laps']} vueltas)", "penalty", d["car"])
 
@@ -1157,7 +1150,7 @@ def set_flag(server_id: int, body: FlagIn, sess: SessionDep) -> dict:
         actions = rc.set_flag(body.flag, pace, grace, tol, penalty.model_dump(), field=inst.acsp.field)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    if body.flag == "vsc" and rc.vsc_mode == "delta":   # a VSC by delta is time per sector: it asks for no speed
+    if body.flag == "vsc":   # a VSC is time per sector and NEVER says a speed (the owner's rule)
         pen = f" · si baja del límite: drive-through de {penalty.laps} vueltas" if penalty.kind == "pits" else ""
         _say(rc, f"VIRTUAL SAFETY CAR: reduce el ritmo en {grace} s · mantén el delta positivo{pen}", "flag")
     elif body.flag in ("vsc", "fcy"):
@@ -1351,10 +1344,8 @@ def nascar_actions(server_id: int, rc, actions: list[tuple], crossing: int | Non
             rc.drop_hold("freepass-car")
             _say(rc, f"FREE PASS anulado: {_name(inst, action[1])} entró a boxes", "race", hold="freepass")
         elif action[0] == "pit_violation":
-            _say(rc, f"{_name(inst, action[1])}: entró a boxes cerrados · DRIVE-THROUGH", "penalty")
             _say(rc, "DRIVE-THROUGH: boxes cerrados bajo amarilla", "penalty", action[1])
         elif action[0] == "violation":
-            _say(rc, f"{_name(inst, action[1])}: adelantó bajo amarilla · DRIVE-THROUGH", "penalty")
             _say(rc, "DRIVE-THROUGH: adelantaste bajo amarilla", "penalty", action[1])
 
 
@@ -1915,12 +1906,10 @@ def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep, user: Current
         sess.add(LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), seconds=body.seconds, reason=why, created_by=user.username))
         sess.commit()
         raceaudit.record(server_id, "live_due_saved", due={"driver_guid": guid, "seconds": body.seconds, "reason": why, "by": user.username}, executed=True)
-        name = car.get("driver_name") or "#" + str(body.car_id)
-        _say(rc, f"{name}: {why} · +{body.seconds} s al resultado", "penalty")
         _say(rc, f"SANCIÓN: +{body.seconds} s al resultado · {why}", "penalty", body.car_id)
         return {"kind": "time", "car_id": body.car_id, "seconds": body.seconds}
     p = rc.add_penalty(body.car_id, body.laps)
-    _say(rc, f"DRIVE-THROUGH para {car.get('driver_name') or '#' + str(body.car_id)}: pasa por boxes en {body.laps} vueltas", "penalty")
+    _say(rc, f"PENALIZACIÓN: drive-through ({body.laps} vueltas)", "penalty", body.car_id)   # (only to him: nobody else needs to know)
     return p
 
 
