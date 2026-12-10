@@ -80,7 +80,7 @@ chown -R "$UNIT:$UNIT" "$APP/app" "$APP/DEPLOYED" "$APP/pyproject.toml"
 echo "4/5 reiniciando"
 systemctl restart "$UNIT"
 ok=0
-for i in $(seq 1 20); do
+for i in $(seq 1 "${DEPLOY_HEALTH_WAIT:-20}"); do   # (seconds; prod takes ~65 s to boot since seal_new hashes all the installed content)
   sleep 1
   [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/healthz)" = 200 ] && { ok=1; break; }
 done
