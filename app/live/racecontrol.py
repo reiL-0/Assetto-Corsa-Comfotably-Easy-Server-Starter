@@ -137,6 +137,7 @@ GO_ARM_FROM, GO_ARM_TO = 0.25, 0.75   # of a lap: after "one to go" the car that
 RACE_TYPE = 3                     # ACSP session_type of a race
 STOPGO_KMH = 2.0                  # a stop and go counts only while the car is slower than this (the owner's threshold); at 2 km/h or more the count goes back to 0
 STOPGO_GAP_S = 4.0                # two still readings further apart than this are not "seconds in a row" (a lost report must not count as time stood)
+STOPGO_TOL_S = 1.2                # the hub reports every ~1.2 s, so the first still reading comes up to that late: a stop and go is served at `need` minus this (at least half of it), else a driver who leaves when his clock says N/N loses it
 DT_STOP_KMH = 5.0                 # a car this slow in the pit lane has stopped: a stop (tyres, fuel, repairs) is not a drive-through
 BLUE_ROOM_LATE_M = 100   # m into a straight at which the car shown a blue flag still has «the whole straight» ahead (the count ran out as it came out of the corner)
 PIT_CLEAR = 6.0                  # s after a pit-lane report during which a standing car is not a stopped car on the track (two reports of the hub)
@@ -1219,7 +1220,7 @@ class RaceControl:
             last = sg["last"]
             sg["acc"] = sg["acc"] + (now - last) if last is not None and 0 < now - last <= STOPGO_GAP_S else 0.0
             sg["last"] = now
-            if sg["acc"] >= sg["need"]:
+            if sg["acc"] >= max(sg["need"] - STOPGO_TOL_S, sg["need"] / 2):
                 del self.stopgos[car_id]
                 self._stopgo_close(sg, True)
                 self.audit("stopgo_served", car=car_id, seconds=sg["need"], executed=True)

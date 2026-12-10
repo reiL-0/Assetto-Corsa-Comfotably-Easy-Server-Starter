@@ -604,6 +604,20 @@ def test_a_stop_and_go_counts_seconds_in_a_row_under_2_kmh_and_service_does_not_
     assert rc.clear_penalty(sg[0]["id"]) and rc.take_stopgo_settled() == [(79, 3, False)] and rc.snapshot()["stopgo"] == []
 
 
+def test_a_stop_and_go_is_served_one_report_early_because_the_first_still_reading_is_late():
+    """The hub reports every ~1.2 s: the stop began up to that long before the first reading, so the driver whose clock says N/N must not lose it for 1.2 s."""
+    rc = RaceControl()
+    rc.add_stopgo(4, 5, ref=1)
+    rc.report_pit(4, True, now=10.0, kmh=0.0)
+    rc.report_pit(4, True, now=12.0, kmh=0.0)
+    assert 4 in rc.stopgos, "2 s of 5: not yet"
+    rc.report_pit(4, True, now=13.9, kmh=0.0)
+    assert 4 not in rc.stopgos and rc.take_stopgo_settled() == [(1, 4, True)], "3.9 s counted = 5 - 1.2 (rounded up by the report gap): served"
+    rc.add_stopgo(4, 1, ref=2)
+    rc.report_pit(4, True, now=20.0, kmh=0.0)
+    assert 4 in rc.stopgos, "a 1 s stop and go is never served by the first reading alone"
+
+
 def test_a_stop_and_go_from_the_table_writes_its_due_and_a_served_one_is_closed(live):
     from sqlmodel import select
     from app.models import LiveDue
