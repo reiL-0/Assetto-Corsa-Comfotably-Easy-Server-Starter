@@ -355,13 +355,26 @@ def wanted(base: str, server: int) -> bool | str:
         return False
 
 
-def server_cars(lines: str, server: int) -> list[str]:
-    """The cars this server offers now (CARS of the cfg the manager wrote, beside --lines); [] when it cannot be read."""
+def cfg_value(lines: str, server: int, key: str) -> str | None:
+    """A value of the server_cfg.ini the manager wrote (beside --lines), read afresh each time; None when it cannot be read or has no such line."""
+    if not lines:
+        return None
     try:
         text = (Path(lines).parent / "instances" / str(server) / "cfg" / "server_cfg.ini").read_text(errors="replace")
     except OSError:
-        return []
-    return next((ln[5:].strip().split(";") for ln in text.splitlines() if ln.startswith("CARS=")), []) if lines else []
+        return None
+    return next((ln[len(key) + 1:].strip() for ln in text.splitlines() if ln.startswith(key + "=")), None)
+
+
+def server_cars(lines: str, server: int) -> list[str]:
+    """The cars this server offers now (CARS of the cfg the manager wrote); [] when it cannot be read."""
+    return (cfg_value(lines, server, "CARS") or "").split(";") if cfg_value(lines, server, "CARS") else []
+
+
+def server_password(lines: str, server: int, fallback: str) -> str:
+    """The password the server asks for NOW (the cfg), so a changed one never leaves the bot outside; --password only when the cfg cannot be read."""
+    pw = cfg_value(lines, server, "PASSWORD")
+    return fallback if pw is None else pw
 
 
 def join(args, asked: str):
@@ -370,7 +383,7 @@ def join(args, asked: str):
     cars = list(dict.fromkeys([first, *(c for c in server_cars(args.lines, args.server) if c)]))
     for car in cars:
         try:
-            return fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=car, password=args.password,
+            return fc.FakeDriver(args.host, args.port, guid=args.guid, name=args.name, car=car, password=server_password(args.lines, args.server, args.password),
                                  tyre=args.tyre if car == args.car else "").connect()   # (--tyre is a compound of --car only)
         except fc.Refused as e:
             if str(e) != "no slots available" or car == cars[-1]:
