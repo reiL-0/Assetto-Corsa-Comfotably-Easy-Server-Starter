@@ -442,3 +442,31 @@ def test_password_from_the_environment_not_the_command_line():
     """A command line is world-readable (ps): the services hand the password in PACE_PASSWORD."""
     src = (Path(__file__).resolve().parent.parent / "ops" / "pace_bot.py").read_text()
     assert 'default=os.environ.get("PACE_PASSWORD", "")' in src
+
+
+def test_the_bot_takes_the_password_from_the_servers_cfg_not_from_its_env(tmp_path):
+    cfg = tmp_path / "instances" / "6" / "cfg"
+    cfg.mkdir(parents=True)
+    lines = str(tmp_path / "pace_lines")
+    assert pb.server_password(lines, 6, "old") == "old", "no cfg: the --password given"
+    (cfg / "server_cfg.ini").write_text("[SERVER]\nCARS=a;b\nPASSWORD=new pw\n")
+    assert pb.server_password(lines, 6, "old") == "new pw"
+    (cfg / "server_cfg.ini").write_text("[SERVER]\nPASSWORD=\n")
+    assert pb.server_password(lines, 6, "old") == "", "an open server: no password, whatever the env says"
+    assert pb.server_cars(lines, 6) == []
+
+
+def test_join_asks_with_the_cfg_password(tmp_path, monkeypatch):
+    cfg = tmp_path / "instances" / "6" / "cfg"
+    cfg.mkdir(parents=True)
+    (cfg / "server_cfg.ini").write_text("CARS=a\nPASSWORD=right\n")
+    seen = []
+
+    class D:
+        def __init__(self, *a, **k): seen.append(k["password"])
+        def connect(self): return self
+
+    monkeypatch.setattr(pb.fc, "FakeDriver", D)
+    args = type("A", (), dict(host="h", port=1, guid=1, name="n", car="a", tyre="", lines=str(tmp_path / "pace_lines"), server=6, password="stale"))()
+    pb.join(args, "")
+    assert seen == ["right"]
