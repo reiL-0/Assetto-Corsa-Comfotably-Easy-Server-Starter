@@ -620,6 +620,10 @@ def parsed_result(server_id: int, filename: str, sess: SessionDep, raw: bool = F
     parsed = parse_result_file(p, lambda: join_guids_for(sess, p))
     if raw:
         return parsed
+    from app.stewards.auto import materialize_penalties   # late: the stewards import this module
+    prev = [q.stat().st_mtime for q in p.parent.glob("*.json") if q.stat().st_mtime < p.stat().st_mtime]
+    if materialize_penalties(sess, server_id, filename, parsed, p.stat().st_mtime, max(prev, default=0.0)):
+        sess.commit()   # a race no league counts: its live sanctions are written the first time anyone looks at the result
     out = non_racing_for(sess, server_id, filename)
     return {**apply_penalties(parsed, penalties_for(sess, server_id, filename), out), "non_racing": sorted(out)}   # (the site leaves these drivers out of its statistics)
 

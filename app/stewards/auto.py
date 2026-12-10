@@ -39,7 +39,9 @@ def _event_rules(c: Championship, event: Event | None) -> Rulebook:
 
 
 def _applied_rules(sess: Session, c: Championship, server_id: int, filename: str | None = None) -> Rulebook:
-    """Use the result's frozen snapshot; legacy rows have only today's league/event settings."""
+    """Use the result's frozen snapshot; legacy rows have only today's league/event settings. No league (a race nobody counts): the default rulebook."""
+    if c is None:
+        return Rulebook()
     counted = sess.exec(select(ChampionshipEvent).where(ChampionshipEvent.server_id == server_id,
                         ChampionshipEvent.filename == filename, ChampionshipEvent.championship_id == c.id)).first() if filename else None
     if counted and counted.rulebook_snapshot is not None:
@@ -338,3 +340,12 @@ def cut_penalties(sess: Session, c: Championship, server_id: int, filename: str,
             due.state = "applied"
         sess.add(due)
     return made
+
+
+def materialize_penalties(sess: Session, server_id: int, filename: str, parsed: dict, finished_at: float, since: float) -> int:
+    """The live sanctions of a Race that no league counts become `Penalty` rows too, so the result shows them (a league's race gets them in `_count_results`). Same functions, default rulebook;
+    idempotent (each due is applied once, `auto_key`). Does not commit; returns how many penalties were made."""
+    if parsed.get("type") != "Race" or sess.exec(select(ChampionshipEvent.id).where(ChampionshipEvent.server_id == server_id, ChampionshipEvent.filename == filename)).first():
+        return 0
+    return sum(f(sess, None, server_id, filename, parsed, finished_at, since)
+               for f in (cut_penalties, drs_penalties, flag_penalties, give_back_penalties, neutral_penalties, live_penalties))

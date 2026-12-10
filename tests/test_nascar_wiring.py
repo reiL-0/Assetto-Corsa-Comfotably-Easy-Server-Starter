@@ -407,7 +407,7 @@ def test_http_snapshot_and_configuration(live):
     assert before['nascar'] is None
     assert before['nascar_next_delay_min'] == 10
     assert before.keys() == {'rev', 'ts', 'running', 'flag', 'red_ref', 'pace_kmh', 'penalties', 'vsc_id', 'grace_left',
-                            'tolerance_kmh', 'vsc_penalty', 'notices', 'violations', 'exempt', 'nascar', 'start_hold', 'pit_hold', 'grid_box', 'pit_start', 'nascar_armed', 'caution', 'caution_eta', 'cuts', 'cuts_rule', 'drs', 'pit_limit', 'mandatory_pit', 'obligations', 'give_back_reviews', 'proposal', 'auto_yellow', 'auto_pace', 'zones', 'sector_flags', 'pacecar', 'pace_steam_id', 'pace_source', 'nascar_next_delay_min'}
+                            'tolerance_kmh', 'vsc_penalty', 'notices', 'violations', 'exempt', 'nascar', 'start_hold', 'pit_hold', 'grid_box', 'pit_start', 'nascar_armed', 'caution', 'stopgo', 'caution_eta', 'cuts', 'cuts_rule', 'drs', 'pit_limit', 'mandatory_pit', 'obligations', 'give_back_reviews', 'proposal', 'auto_yellow', 'auto_pace', 'zones', 'sector_flags', 'pacecar', 'pace_steam_id', 'pace_source', 'nascar_next_delay_min'}
     response = api.post(url, json={'total': 70})
     assert response.status_code == 200
     armed = response.json()
@@ -611,7 +611,7 @@ def test_a_yellow_freezes_the_order_names_the_free_pass_and_a_pass_under_it_cost
     assert not rc.penalties, 'the place can still be given back'
     adapter.nascar_actions(sid, rc, rc.caution_tick(dict(client.field.progress), {3: 60, 4: 60, 5: 60}, 106.0 + 125.0))
     assert [p['car_id'] for p in rc.penalties] == [4] and rc.penalties[0]['laps'] == 3
-    assert 'Beto: adelantó bajo amarilla · DRIVE-THROUGH' in [n['text'] for n in rc.snapshot()['notices']]
+    assert not any('Beto:' in n_['text'] for n_ in rc.snapshot()['notices']), 'the others are not told (c17e27b): only the driver concerned'
     adapter.nascar_actions(sid, rc, rc.set_flag('green', field=client.field))
     assert rc.caution is None, 'the green ends the caution'
 
@@ -1297,7 +1297,7 @@ def test_a_car_entering_the_closed_pit_lane_gets_a_drive_through_and_the_directo
     rc.report_pit(3, True)   # not
     adapter.nascar_actions(sid, rc, rc.caution_tick(dict(client.field.progress), {3: 60, 4: 60, 5: 60}, 100.0))
     assert [p['car_id'] for p in rc.penalties] == [3] and rc.penalties[0]['laps'] == 3
-    assert 'Ana: entró a boxes cerrados · DRIVE-THROUGH' in [n['text'] for n in rc.snapshot()['notices']]
+    assert not any('Ana:' in n_['text'] for n_ in rc.snapshot()['notices']), 'the others are not told (c17e27b): only the driver concerned'
     rc.set_flag('green', field=client.field)
     assert not rc.pit_exception(4, True), 'no caution: nothing to let in'
 
