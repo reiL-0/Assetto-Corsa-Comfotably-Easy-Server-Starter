@@ -42,11 +42,11 @@ from app.services import server_service
 from app.auth import CurrentUser, require, require_any
 from app.config import settings
 from app.db import SessionDep, engine
-from app.models import GiveBackDue, LeagueMember, NeutralDue, Server, Setting
+from app.models import GiveBackDue, LeagueMember, LiveDue, NeutralDue, Server, Setting
 from app.results import unsaved_race_finish, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
-from app.live.racecontrol import RaceControl, GRACE_DEFAULT, GRACE_MAX, GRACE_MIN, LAPS_MAX, NEXT_SESSION_DELAY, PACE_CAR_KMH, PACE_MAX, PACE_MIN, RACE_TYPE, TOL_DEFAULT, TOL_MAX, _lock, flag_rules_of, flag_rules_peek, flag_rules_stale, cut_rule_of, drs_rule_of, drs_rule_peek, drs_rule_stale, flag_modes_of, flag_modes_peek, flag_modes_stale, give_back_rule_of, give_back_rule_peek, give_back_rule_stale, speed_kmh, state_of
+from app.live.racecontrol import RaceControl, GRACE_DEFAULT, GRACE_MAX, GRACE_MIN, LAPS_MAX, STOPGO_MAX_S, NEXT_SESSION_DELAY, PACE_CAR_KMH, PACE_MAX, PACE_MIN, RACE_TYPE, TOL_DEFAULT, TOL_MAX, _lock, flag_rules_of, flag_rules_peek, flag_rules_stale, cut_rule_of, drs_rule_of, drs_rule_peek, drs_rule_stale, flag_modes_of, flag_modes_peek, flag_modes_stale, give_back_rule_of, give_back_rule_peek, give_back_rule_stale, speed_kmh, state_of
 from app.servers import _get
 
 log = logging.getLogger("acmanager.racecontrol")
@@ -81,7 +81,10 @@ class FlagIn(BaseModel):
 
 class PenaltyIn(BaseModel):
     car_id: int = Field(ge=0, le=255)
-    laps: int = Field(default=3, ge=1, le=LAPS_MAX)
+    kind: Literal["dt", "time", "stopgo"] = "dt"   # dt = the drive-through (what old panels send: no kind); time = +`seconds` on the race result; stopgo = stand still `seconds` in the pit lane (else +`seconds` on the result)
+    laps: int = Field(default=3, ge=1, le=LAPS_MAX)   # dt: laps to serve it
+    seconds: int = Field(default=0, ge=0, le=600)   # time: the seconds added to the result
+    reason: str = Field(default="", max_length=120)
 
 
 class PitIn(BaseModel):
@@ -92,6 +95,7 @@ class PitIn(BaseModel):
     fuel: float | None = Field(default=None, ge=0, le=500)   # litres added
     cfrom: int | None = Field(default=None, ge=0, le=50)   # tyre compound index before / after
     cto: int | None = Field(default=None, ge=0, le=50)
+    svc: bool = False   # (pit = true) the car is being serviced right now (CSP: refuelling / changing tyres / repairing): that time does not count for a stop and go
 
 
 def _live(server_id: int):
@@ -154,7 +158,6 @@ def _due_row(inst, car: int, creditors: list[int], seconds: int, now: float, by:
 
 
 def _due_notices(inst, rc, car: int, seconds: int) -> None:
-    _say(rc, f"{_name(inst, car)}: no devolvió la posición · +{seconds} s", "penalty")
     _say(rc, f"PENALIZACIÓN +{seconds} s: ventaja fuera de pista", "penalty", car)
 
 
@@ -335,9 +338,7 @@ def announce_neutral(rows: list[dict]) -> None:
         rc = state_of(r["server_id"], True, inst.acsp.session) if inst else None
         if not rc:
             continue
-        who = _name(inst, r["car"])
         why = "sectores en rojo bajo VSC" if r["kind"] == "vsc" else "ritmo de FCY no respetado al volver a verde"
-        _say(rc, f"{who}: {why} · +{r['seconds']} s al resultado", "penalty")
         _say(rc, f"SANCIÓN: +{r['seconds']} s al resultado · {why}", "penalty", r["car"])
 
 
@@ -510,16 +511,13 @@ def autoflags_tick(now: float) -> None:
         for d in rc.pass_tick(samples, speeds, mono, now):
             if not d["applied"]:
                 continue   # (the director's kill switch: only logged)
-            who = _name(inst, d["car"])
             if d["kind"] == "pass_open":
                 names = ", ".join(_name(inst, c) for c in d["passed"])
-                _say(rc, f"{who}: adelantó bajo {d['flag'].upper()} · devuelve la posición a {names}", "flag")
                 _say(rc, f"ADELANTASTE BAJO {d['flag'].upper()}: devuelve la posición a {names} · {d['seconds']} s", "flag", d["car"])
             elif d["kind"] == "pass_cleared":
-                _say(rc, f"{who}: devolvió la posición", "info")
+                _say(rc, "POSICIÓN DEVUELTA ✓", "race", d["car"])
             else:
                 pen = d["pen"]
-                _say(rc, f"{who}: no devolvió la posición bajo {d['flag'].upper()}" + (f" · DRIVE-THROUGH {pen['laps']} v." if pen["kind"] == "pits" else ""), "penalty")
                 if pen["kind"] == "pits":
                     _say(rc, f"PENALIZACIÓN: adelantar bajo {d['flag'].upper()} · drive-through ({pen['laps']} vueltas)", "penalty", d["car"])
         for d in rc.pace_tick(samples, speeds, mono, now, models):
@@ -529,9 +527,20 @@ def autoflags_tick(now: float) -> None:
                 pen = d["pen"]
                 flag = d["flag"].upper()
                 how = f"iba {abs(d['delta_s']):.2f} s más rápido de lo permitido" if d["kind"] == "delta" else f"{d['speed_kmh']} km/h"   # (the delta is the time ahead of the allowed pace: said in plain words)
-                _say(rc, f"{_name(inst, d['car'])}: no respetó el ritmo de {flag}: {how}" + (f" · DRIVE-THROUGH {pen['laps']} v." if pen["kind"] == "pits" else ""), "penalty")
                 if pen["kind"] == "pits":
                     _say(rc, f"PENALIZACIÓN: no respetaste el ritmo de {flag} ({how}) · drive-through ({pen['laps']} vueltas)", "penalty", d["car"])
+
+
+def _settle_stopgos(sess, rc) -> None:
+    """The stop and gos that ended since the last look (served by the car, or lifted by the director): their `LiveDue` is closed (served / expired: no +N s on the result) and the driver is told. A stop and go
+    that is never settled stays `due` and becomes +N s when the race is counted (app/stewards/auto.py live_penalties)."""
+    for due_id, car, served in rc.take_stopgo_settled():
+        due = sess.get(LiveDue, due_id)
+        if due and due.state == "due":
+            due.state = "served" if served else "expired"
+            sess.add(due)
+            sess.commit()
+        _say(rc, "STOP & GO CUMPLIDO ✓" if served else "STOP & GO RETIRADO", "info", car)
 
 
 def _say(rc, text: str, kind: str = "info", to: int = -1, hold: str | None = None) -> None:
@@ -719,7 +728,8 @@ def report_pit(server_id: int, body: PitIn, sess: SessionDep) -> None:
     rc = state_of(server_id, True, inst.acsp.session)
     if rc:
         rc.shared_cars = inst.acsp.board.shared   # (before the stop is judged: it is written under the car or under the driver)
-        rc.report_pit(body.car_id, body.pit, kmh=speed_kmh(car), stop=body.model_dump(include={"tyres", "fuel", "cfrom", "cto"}, exclude_none=True))
+        rc.report_pit(body.car_id, body.pit, kmh=speed_kmh(car), stop=body.model_dump(include={"tyres", "fuel", "cfrom", "cto"}, exclude_none=True), svc=body.svc)
+        _settle_stopgos(sess, rc)
         if body.pit and rc.pace_car_in and body.car_id == rc.pace_car:
             auto_green(server_id, rc, body.car_id)   # (alone on the track the pace car IS the restart: its arrival in the pits brings the green)
 
@@ -1154,7 +1164,7 @@ def set_flag(server_id: int, body: FlagIn, sess: SessionDep) -> dict:
         actions = rc.set_flag(body.flag, pace, grace, tol, penalty.model_dump(), field=inst.acsp.field)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    if body.flag == "vsc" and rc.vsc_mode == "delta":   # a VSC by delta is time per sector: it asks for no speed
+    if body.flag == "vsc":   # a VSC is time per sector and NEVER says a speed (the owner's rule)
         pen = f" · si baja del límite: drive-through de {penalty.laps} vueltas" if penalty.kind == "pits" else ""
         _say(rc, f"VIRTUAL SAFETY CAR: reduce el ritmo en {grace} s · mantén el delta positivo{pen}", "flag")
     elif body.flag in ("vsc", "fcy"):
@@ -1348,10 +1358,8 @@ def nascar_actions(server_id: int, rc, actions: list[tuple], crossing: int | Non
             rc.drop_hold("freepass-car")
             _say(rc, f"FREE PASS anulado: {_name(inst, action[1])} entró a boxes", "race", hold="freepass")
         elif action[0] == "pit_violation":
-            _say(rc, f"{_name(inst, action[1])}: entró a boxes cerrados · DRIVE-THROUGH", "penalty")
             _say(rc, "DRIVE-THROUGH: boxes cerrados bajo amarilla", "penalty", action[1])
         elif action[0] == "violation":
-            _say(rc, f"{_name(inst, action[1])}: adelantó bajo amarilla · DRIVE-THROUGH", "penalty")
             _say(rc, "DRIVE-THROUGH: adelantaste bajo amarilla", "penalty", action[1])
 
 
@@ -1897,13 +1905,40 @@ def auto_caution(server_id: int, rc, car: int) -> None:
 
 
 @control_router.post("/penalties", status_code=201)
-def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep) -> dict:
+def add_penalty(server_id: int, body: PenaltyIn, sess: SessionDep, user: CurrentUser) -> dict:
     inst, rc = _control(server_id, sess)
     car = inst.acsp.cars.get(body.car_id)
     if not car:
         raise HTTPException(409, "that car is not on the server")
+    if body.kind == "time":
+        if body.seconds < 1:
+            raise HTTPException(422, "a time penalty is 1 to 600 seconds")
+        guid = str(car.get("driver_guid") or "")
+        if not guid:
+            raise HTTPException(409, "that car has no Steam ID: no penalty can be written")
+        why = body.reason.strip() or "Sanción en vivo del director"
+        sess.add(LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), seconds=body.seconds, reason=why, created_by=user.username))
+        sess.commit()
+        raceaudit.record(server_id, "live_due_saved", due={"driver_guid": guid, "seconds": body.seconds, "reason": why, "by": user.username}, executed=True)
+        _say(rc, f"SANCIÓN: +{body.seconds} s al resultado · {why}", "penalty", body.car_id)
+        return {"kind": "time", "car_id": body.car_id, "seconds": body.seconds}
+    if body.kind == "stopgo":
+        if not 1 <= body.seconds <= STOPGO_MAX_S:
+            raise HTTPException(422, f"a stop and go is 1 to {STOPGO_MAX_S} seconds")
+        guid = str(car.get("driver_guid") or "")
+        if not guid:
+            raise HTTPException(409, "that car has no Steam ID: no penalty can be written")
+        why = body.reason.strip() or "Stop & go no cumplido"
+        due = LiveDue(server_id=server_id, driver_guid=guid, driver_name=car.get("driver_name") or "", ts=time.time(), kind="stopgo", seconds=body.seconds, reason=f"Stop & go no cumplido · {why}", created_by=user.username)
+        sess.add(due)
+        sess.commit()
+        sg = rc.add_stopgo(body.car_id, body.seconds, due.id)
+        raceaudit.record(server_id, "live_due_saved", due={"driver_guid": guid, "kind": "stopgo", "seconds": body.seconds, "reason": why, "by": user.username}, executed=True)
+        _say(rc, f"STOP & GO {body.seconds} s · detente en boxes · {why}", "penalty", body.car_id)
+        _settle_stopgos(sess, rc)   # (a stop and go this one replaced: its due is closed)
+        return {"kind": "stopgo", "car_id": body.car_id, "seconds": body.seconds, "id": sg["id"]}
     p = rc.add_penalty(body.car_id, body.laps)
-    _say(rc, f"DRIVE-THROUGH para {car.get('driver_name') or '#' + str(body.car_id)}: pasa por boxes en {body.laps} vueltas", "penalty")
+    _say(rc, f"PENALIZACIÓN: drive-through ({body.laps} vueltas)", "penalty", body.car_id)   # (only to him: nobody else needs to know)
     return p
 
 
@@ -1912,6 +1947,7 @@ def clear_penalty(server_id: int, penalty_id: int, sess: SessionDep) -> None:
     _, rc = _control(server_id, sess)
     if not rc.clear_penalty(penalty_id):
         raise HTTPException(404, "penalty not found")
+    _settle_stopgos(sess, rc)
 
 
 def vsc_refs_sync() -> None:

@@ -134,7 +134,7 @@ def test_a_drive_through_is_listed_once_per_id_and_needs_a_car_on_the_server(liv
     steward = _client("steward")
     assert steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 9, "laps": 3}).status_code == 409
     p = steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "laps": 3})
-    assert p.status_code == 201 and p.json()["car_id"] == 3 and sent == [] and "DRIVE-THROUGH para Ana" in _notices(sid)[0]
+    assert p.status_code == 201 and p.json()["car_id"] == 3 and sent == [] and _notices(sid) == ["PENALIZACIÓN: drive-through (3 vueltas)"]
     assert steward.get(f"{V}/servers/{sid}/race-state").json()["penalties"] == [p.json()]
     assert steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "laps": 9}).status_code == 422
     assert steward.delete(f"{V}/servers/{sid}/race-control/penalties/{p.json()['id']}").status_code == 204
@@ -569,3 +569,63 @@ def test_the_directors_field_table_has_the_race_order_gaps_and_what_each_driver_
     rc.mpit_done.add("G3"); rc.mpit_charged.add("G4")
     r = steward.get(f"{V}/servers/{sid}/race-control/field").json()
     assert r["mandatory_pit"]["to_lap"] == 4 and [x["mpit"] for x in r["rows"]] == ["made", "charged", "pending"], "the director sees who made the mandatory stop"
+
+
+def test_a_stop_and_go_counts_seconds_in_a_row_under_2_kmh_and_service_does_not_count():
+    """The owner's rule: N seconds in a row under 2 km/h in the pit lane; 2 km/h or more sends the count back to 0; a tyre / fuel / repair service neither counts nor is the stop (the count waits at 0 and the time stood
+    AFTER the service is what counts); a report gap is not time stood; served = lifted and settled."""
+    rc = RaceControl()
+    rc.add_stopgo(3, 5, due_id=77)
+    t = 100.0
+    def look(dt, kmh, svc=False):
+        nonlocal t
+        t += dt
+        rc.report_pit(3, True, now=t, kmh=kmh, svc=svc)
+        return rc.stopgos.get(3, {}).get("acc")
+    assert look(0, 0.5) == 0.0   # (the first still reading starts the clock)
+    assert look(2, 1.0) == 2.0
+    assert look(1, 6.0) == 0.0, "it moved at 2 km/h or more: back to 0, it has to stop again"
+    look(1, 0.0)
+    assert look(2, 0.0) == 2.0
+    assert look(2, 0.0, svc=True) == 0.0, "being serviced: nothing counts and what was stood is lost"
+    assert look(3, 0.0, svc=True) == 0.0
+    look(1, 0.0)
+    assert look(2, 0.0) == 2.0, "after the service the count runs again"
+    assert look(9, 0.0) == 0.0, "a gap of reports is not time stood"
+    look(1, 0.0)
+    look(2, 0.0)
+    assert look(3, 0.0) is None and 3 not in rc.stopgos, "5 s in a row: served and lifted"
+    assert rc.take_stopgo_settled() == [(77, 3, True)] and rc.take_stopgo_settled() == []
+    rc.add_stopgo(3, 5, due_id=78)
+    rc.add_stopgo(3, 8, due_id=79)   # replaced: the first one is not owed any more
+    assert rc.take_stopgo_settled() == [(78, 3, False)]
+    sg = rc.snapshot()["stopgo"]
+    assert len(sg) == 1 and sg[0]["car_id"] == 3 and sg[0]["need"] == 8 and sg[0]["acc"] == 0.0
+    assert rc.clear_penalty(sg[0]["id"]) and rc.take_stopgo_settled() == [(79, 3, False)] and rc.snapshot()["stopgo"] == []
+
+
+def test_a_stop_and_go_from_the_table_writes_its_due_and_a_served_one_is_closed(live):
+    from sqlmodel import select
+    from app.models import LiveDue
+    sid, c, _ = live
+    steward = _client("steward")
+    assert steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "kind": "stopgo", "seconds": 90}).status_code == 422
+    r = steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "kind": "stopgo", "seconds": 5, "reason": "Contacto"})
+    assert r.status_code == 201 or r.status_code == 200, r.text
+    assert steward.get(f"{V}/servers/{sid}/race-state").json()["stopgo"][0]["need"] == 5
+    with Session(engine) as sess:
+        due = sess.exec(select(LiveDue).where(LiveDue.server_id == sid)).one()
+        assert (due.kind, due.seconds, due.state) == ("stopgo", 5, "due")
+    gone = steward.delete(f"{V}/servers/{sid}/race-control/penalties/{r.json()['id']}")
+    assert gone.status_code == 204
+    with Session(engine) as sess:
+        assert sess.exec(select(LiveDue).where(LiveDue.server_id == sid)).one().state == "expired", "lifted by the director: no +5 s"
+    r = steward.post(f"{V}/servers/{sid}/race-control/penalties", json={"car_id": 3, "kind": "stopgo", "seconds": 2})
+    rc = state_of(sid, True, c.session)
+    for t in (10.0, 11.0, 12.5):
+        rc.report_pit(3, True, now=t, kmh=0.0)
+    from app.racecontrol import _settle_stopgos
+    with Session(engine) as sess:
+        _settle_stopgos(sess, rc)
+        due = sess.exec(select(LiveDue).where(LiveDue.server_id == sid, LiveDue.seconds == 2)).one()
+        assert due.state == "served", "stood the 2 s: closed, so it never becomes +2 s on the result"

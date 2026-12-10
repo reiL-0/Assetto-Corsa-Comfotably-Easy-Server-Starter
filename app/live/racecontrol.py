@@ -134,6 +134,9 @@ def load_rolling(server_id: int, inst: object, session: dict | None) -> None:
 FORMATION_LAPS = 0                # crossings after the first one at which the pace car gets the 'one to go' in a rolling start: 0 = at the first (the pit entry is before the line, so the formation lap that follows ends in the pits and the green comes at the next crossing)
 GO_ARM_FROM, GO_ARM_TO = 0.25, 0.75   # of a lap: after "one to go" the car that takes the restart has to be seen in this stretch before its next crossing can bring the green
 RACE_TYPE = 3                     # ACSP session_type of a race
+STOPGO_MAX_S = 60                 # the longest stop and go the director can give
+STOPGO_KMH = 2.0                  # a stop and go counts only while the car is slower than this (the owner's threshold); at 2 km/h or more the count goes back to 0
+STOPGO_GAP_S = 4.0                # two still readings further apart than this are not "seconds in a row" (a lost report must not count as time stood)
 DT_STOP_KMH = 5.0                 # a car this slow in the pit lane has stopped: a stop (tyres, fuel, repairs) is not a drive-through
 BLUE_ROOM_LATE_M = 100   # m into a straight at which the car shown a blue flag still has «the whole straight» ahead (the count ran out as it came out of the corner)
 PIT_CLEAR = 6.0                  # s after a pit-lane report during which a standing car is not a stopped car on the track (two reports of the hub)
@@ -348,6 +351,8 @@ class RaceControl:
         self._limits_counted: dict[int, float] = {}  # monotonic; session-owned, at most 256 slots, under _lock
         self._pit_lap: set[int] = set()  # pit observed during the current lap; protected by _lock
         self._pit_seen: dict[int, float] = {}  # car id -> when the hub last said it is in the pit lane
+        self.stopgos: dict[int, dict] = {}   # car id -> a stop and go the director gave it: {id, need, acc, last, due}; the manager counts, from its own reading of the speed (add_stopgo / _stopgo_step)
+        self.stopgo_settled: list[tuple[int, int, bool]] = []   # (LiveDue id, car, served) of the ones that ended; the route turns them into database rows and notices (take_stopgo_settled)
         self._visit_start: dict[int, float] = {}   # car id -> when its pit-lane visit of now began (a drive-through is served when the visit ENDS: `_close_visit`)
         self._visit_stopped: set[int] = set()      # cars that stood still at some point of that visit
         self._still_from: dict[int, float] = {}    # car id -> since when it stands still in this visit
@@ -1176,8 +1181,49 @@ class RaceControl:
             self._bump()
             return p
 
+    def add_stopgo(self, car_id: int, seconds: int, due_id: int) -> dict:
+        """A stop and go of `seconds`: served by standing still in the pit lane that long IN A ROW (under STOPGO_KMH; a service of tyres / repairs / fuel neither counts nor spoils it: _stopgo_step).
+        `due_id` is its LiveDue (+seconds on the result if it is never served). One per car: a second one replaces the first (the route settled the old due before)."""
+        with _lock:
+            old = self.stopgos.get(car_id)
+            if old:
+                self.stopgo_settled.append((old["due"], car_id, False))   # (the one it replaces is not owed any more)
+            sg = {"id": next(_penalty_ids), "car_id": car_id, "need": seconds, "acc": 0.0, "last": None, "due": due_id}
+            self.stopgos[car_id] = sg
+            self._bump()
+            return sg
+
+    def _stopgo_step(self, car_id: int, now: float, kmh: float | None, svc: bool) -> None:
+        """One pit-lane report of a car that owes a stop and go (under the lock). Service (`svc`): the count is 0 and waits, so the time stood AFTER the service is what counts; a speed of STOPGO_KMH or more, or a reading
+        that is missing: back to 0 too. Served when `need` seconds in a row were counted: the stop and go is lifted."""
+        sg = self.stopgos.get(car_id)
+        if not sg:
+            return
+        if svc or kmh is None or kmh >= STOPGO_KMH:
+            sg["acc"], sg["last"] = 0.0, None
+        else:
+            last = sg["last"]
+            sg["acc"] = sg["acc"] + (now - last) if last is not None and 0 < now - last <= STOPGO_GAP_S else 0.0
+            sg["last"] = now
+            if sg["acc"] >= sg["need"]:
+                del self.stopgos[car_id]
+                self.stopgo_settled.append((sg["due"], car_id, True))
+                self.audit("stopgo_served", car=car_id, seconds=sg["need"], executed=True)
+        self._bump()
+
+    def take_stopgo_settled(self) -> list[tuple[int, int, bool]]:
+        with _lock:
+            out, self.stopgo_settled = self.stopgo_settled, []
+            return out
+
     def clear_penalty(self, penalty_id: int) -> bool:
         with _lock:
+            for car, sg in list(self.stopgos.items()):   # (a stop and go lifted by the director: its due is settled as not owed)
+                if sg["id"] == penalty_id:
+                    del self.stopgos[car]
+                    self.stopgo_settled.append((sg["due"], car, False))
+                    self._bump()
+                    return True
             n = len(self.penalties)
             self.penalties = [p for p in self.penalties if p["id"] != penalty_id]
             if len(self.penalties) != n:
@@ -1186,11 +1232,13 @@ class RaceControl:
 
     # ---- the VSC monitor ------------------------------------------------------------------------------------------------------------------------------------------------
     @fieldrec.capture(_lock)
-    def report_pit(self, car_id: int, in_pit: bool, now: float | None = None, kmh: float | None = None, stop: dict | None = None) -> None:
+    def report_pit(self, car_id: int, in_pit: bool, now: float | None = None, kmh: float | None = None, stop: dict | None = None, svc: bool = False) -> None:
         """The hub of that car says whether it is in the pit lane. Only a yes is kept (a no never cancels one), and it expires: see the module docstring. `kmh` = the manager's own reading of the car's speed
         (a visit in which the car stood still is a stop, not a drive-through); a no ends the visit (`_close_visit`)."""
         if not in_pit:
             with _lock:
+                if car_id in self.stopgos:   # (left the pit lane: what it had stood does not count)
+                    self.stopgos[car_id]["acc"], self.stopgos[car_id]["last"] = 0.0, None
                 if car_id in self._visit_start:   # (a "no" also comes every few seconds under a caution from a car on the track: only the end of a real visit is a stop)
                     self._mpit_visit(car_id, car_id in self._visit_stopped, stop or {})
                 self._still_from.pop(car_id, None)
@@ -1203,6 +1251,8 @@ class RaceControl:
                 self._pit_seen[car_id] = self.clock.time() if now is None else now
                 self._pit_visit(car_id, self._pit_seen[car_id])
                 self._visit_start.setdefault(car_id, self._pit_seen[car_id])
+                if car_id in self.stopgos:
+                    self._stopgo_step(car_id, self._pit_seen[car_id], kmh, svc)
                 if kmh is not None and kmh < DT_STOP_KMH:   # ponytail: the speed is read when a report comes (every 1-3 s): a stop shorter than that is not seen. A real stop (tyres, fuel) is longer; a sampled minimum speed if it ever matters
                     self._visit_stopped.add(car_id)
                     at = self._pit_seen[car_id]
@@ -2438,7 +2488,7 @@ class RaceControl:
             at = self.clock.time() if now is None else now
             notices = [{"id": n["id"], "kind": n["kind"], "left_s": math.ceil(n["until"] - at), "text": n["text"], "to": n["to"]} for n in self.notices if n["until"] > at]
             nascar = {**self.nascar.snapshot(), "next_delay_min": self.next_delay_s // 60, "formation_laps": self.lap_base} if self.nascar else None   # (formation_laps: the game counts them in its lap number, the race does not)
-            return {"rev": self.rev, "ts": int(self.ts), "running": running, "flag": self.flag, "red_ref": self.red_ref, "pace_kmh": self.pace_kmh, "penalties": list(self.penalties), "notices": notices,
+            return {"rev": self.rev, "ts": int(self.ts), "running": running, "flag": self.flag, "red_ref": self.red_ref, "pace_kmh": self.pace_kmh, "penalties": list(self.penalties), "stopgo": [{"id": g["id"], "car_id": c, "need": g["need"], "acc": round(g["acc"], 1)} for c, g in sorted(self.stopgos.items())], "notices": notices,
                     "vsc_id": self.vsc_id, "grace_left": self.grace_left(now), "tolerance_kmh": self.tolerance_kmh if self.flag in SLOWING else None,
                     "vsc_penalty": dict(self.vsc_penalty) if self.flag in SLOWING else None, "violations": list(self.violations), "exempt": list(self.exempt), "nascar": nascar, "start_hold": self.start_hold_view(), "caution": self.caution.snapshot() if self.caution else None, "caution_eta": self.caution_eta(),
                     "proposal": self.watch.proposal, "auto_yellow": self.auto_yellow, "auto_pace": self.auto_pace, "pacecar": self.pace_car_state(), "pace_steam_id": self.pace_guid,

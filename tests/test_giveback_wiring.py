@@ -65,7 +65,7 @@ def test_a_driver_who_goes_off_the_track_and_keeps_the_place_gets_a_time_penalty
     _drive(sid, client, 1009.6, 1040.0, saved=rows)
     assert len(rows) == 1 and rows[0]["driver_guid"] == A_GUID and rows[0]["seconds"] == 5 and rows[0]["creditors"] == "Ana", "time is up, still in front: one penalty"
     texts = [n["text"] for n in api.get(f"{V}/servers/{sid}/race-state").json()["notices"]]
-    assert "Beto: no devolvió la posición · +5 s" in texts and "PENALIZACIÓN +5 s: ventaja fuera de pista" in texts
+    assert "PENALIZACIÓN +5 s: ventaja fuera de pista" in texts and not any("Beto" in t for t in texts), "only the personal notice: nobody else is told"
     adapter.save_dues(rows)
     # the race ends: counting its result turns the due into a time penalty, once
     lid = api.post(f"{V}/championships", json={"name": f"GB{time.time_ns()}"}).json()["id"]
