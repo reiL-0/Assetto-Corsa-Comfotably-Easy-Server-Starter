@@ -1919,3 +1919,24 @@ def test_a_race_without_nascar_restarts_in_the_announced_line_and_the_pit_group_
     assert plan[0] == [2, 3, 5, 8, 6], plan
     rc._pit_seen[2] = rc.clock.time()   # after the "to go" the line said is the restart that was called, whatever happens in the pits
     assert rc.line_up(field.snapshot())[0] == [2, 3, 5, 8, 6]
+
+
+def test_cars_all_in_the_pit_lane_do_not_swap_places_with_every_report():
+    # Talladega 2026-12-11: every car of the field reported the pit lane for half a minute; the line was sorted by the LAST report of each, which the hub sends in turns, so the notices
+    # (and the line) shuffled every half second. A car still in the lane keeps its frozen place: only the ones that are out go by when they left.
+    from app.live.field import Field
+
+    field = Field()
+    for car, p in ((2, 5.90), (25, 5.85), (1, 5.80), (0, 5.70)):
+        field.update(car, p % 1.0, int(p))
+    rc = live_rc.RaceControl({'session_type': 3})
+    rc.set_pace_car(9, 120, 'g9')
+    rc.set_flag('yellow', field=field)
+    t = rc.clock.time()
+    seen = []
+    for turn in ((2, 25, 1, 0), (25, 1, 0, 2), (1, 0, 2, 25), (0, 2, 25, 1)):   # the reports come in turns: each car is "the last one" in its time
+        for i, car in enumerate(turn):
+            rc.report_pit(car, True, t + i * 0.1)
+        seen.append(rc.line_up(field.snapshot())[0])
+        t += 1.0
+    assert all(o == seen[0] for o in seen), seen

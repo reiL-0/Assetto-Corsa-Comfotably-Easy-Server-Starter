@@ -1450,7 +1450,9 @@ class RaceControl:
             return []
         now = self.clock.time()
         last = lambda car: self._pit_seen.get(car, float("-inf"))
-        return sorted(c.pitted, key=lambda car: (now - last(car) < PIT_CLEAR, last(car)))
+        place = {car: i for i, car in enumerate(c.frozen)}
+        lane = lambda car: now - last(car) < PIT_CLEAR
+        return sorted(c.pitted, key=lambda car: (lane(car), 0.0 if lane(car) else last(car), place.get(car, len(place))))   # (the ones still in the lane keep their frozen place: their last report only says who happened to report last)
 
     def line_up(self, progress: dict[int, float]) -> tuple[list[int], dict[int, int]]:
         """(the order the field restarts in as it stands, {car lining up too early: the car to line up behind}) under a caution of a race; empty otherwise. The pit lane report of the last seconds moves a car to the tail."""
