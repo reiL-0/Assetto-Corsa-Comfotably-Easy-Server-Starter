@@ -222,10 +222,25 @@ def test_the_caution_laps_of_the_server_reach_the_live_race_control_and_the_rang
     league._EFFECTIVE.clear()
     sid = _server(21050, rules={"detectors": {"caution": {"min_laps": 4, "max_laps": 8}}})
     rule = league.effective_rules(sid)["neutralization"]
-    assert rule["caution"] == {"min_laps": 4, "max_laps": 8}
+    assert rule["caution"] == {"min_laps": 4, "max_laps": 8, "pits_open_lap": 1}
     rc = RaceControl(session_ref={"session_type": 3})
     assert rc._caution_laps_range() == (CAUTION_MIN_LAPS, CAUTION_MAX_LAPS)   # no rule: the defaults
     rc.neutralization_rule = rule
     assert rc._caution_laps_range() == (4, 8)
     with pytest.raises(ValidationError):
         Detectors.model_validate({"caution": {"min_laps": 5, "max_laps": 3}})
+
+
+def test_the_pit_lane_opens_on_the_lap_the_server_rule_says_and_never_after_the_two_to_go():
+    import pytest
+    from pydantic import ValidationError
+    from app.live.racecontrol import PITS_OPEN_LAP, RaceControl
+    rc = RaceControl(session_ref={"session_type": 3})
+    assert rc._pits_open_lap() == PITS_OPEN_LAP == 1   # no rule: one lap after the yellow
+    rc.neutralization_rule = {"caution": {"min_laps": 4, "max_laps": 8, "pits_open_lap": 3}}
+    assert rc._pits_open_lap() == 3
+    assert Detectors.model_validate({"caution": {"min_laps": 4, "pits_open_lap": 3}}).caution.pits_open_lap == 3
+    assert Detectors.model_validate({}).caution.pits_open_lap == 1
+    for bad in ({"min_laps": 3, "pits_open_lap": 3}, {"pits_open_lap": -1}, {"pits_open_lap": 10}):
+        with pytest.raises(ValidationError):
+            Detectors.model_validate({"caution": bad})

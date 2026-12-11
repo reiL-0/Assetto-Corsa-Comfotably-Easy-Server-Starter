@@ -244,14 +244,17 @@ class RequiredApps(_Strict):
 
 
 class CautionCfg(_Strict):
-    """The laps of a caution led by the pace car (NASCAR, or any yellow with a pace car): the automatic 'to go' comes once `min_laps` are done and the track is clear; if it is not clear by `max_laps` the director takes over."""
+    """The laps of a caution led by the pace car (NASCAR, or any yellow with a pace car): the pit lane opens after `pits_open_lap`; the automatic 'to go' comes once `min_laps` are done and the track is clear; if it is not clear by `max_laps` the director takes over."""
     min_laps: int = Field(default=2, ge=2, le=10)
     max_laps: int = Field(default=6, ge=2, le=15)
+    pits_open_lap: int = Field(default=1, ge=0, le=9)   # the caution lap after which the pit lane opens (0 = the first crossing of the line, 1 = the first full lap); never after the "two to go"
 
     @model_validator(mode="after")
     def _ordered(self):
         if self.max_laps < self.min_laps:
             raise ValueError("max_laps must not be below min_laps")
+        if self.pits_open_lap > self.min_laps - 1:
+            raise ValueError("pits_open_lap must be at most min_laps - 1 (the pit lane opens no later than the \"two to go\")")
         return self
 
 

@@ -967,6 +967,10 @@ class RaceControl:
                 why.append("not_lined_up")
         return why
 
+    def _pits_open_lap(self) -> int:
+        """The caution lap after which the pit lane opens by itself: the server's `caution` rule, PITS_OPEN_LAP when it has none."""
+        return (self.neutralization_rule.get("caution") or {}).get("pits_open_lap", PITS_OPEN_LAP)
+
     def _caution_laps_range(self) -> tuple[int, int]:
         """(earliest, latest) laps of the automatic 'to go': the server's `caution` rule (Reglas del servidor), the module defaults when the rule has none."""
         c = self.neutralization_rule.get("caution") or {}
@@ -1005,7 +1009,7 @@ class RaceControl:
                 return "one"
             self.caution_laps += 1
             self.audit("caution_lap", car=car, laps=self.caution_laps, speeds=speeds, executed=True)
-            opened = self.caution_laps == PITS_OPEN_LAP and not c.pits_open
+            opened = self.caution_laps >= self._pits_open_lap() and not c.pits_open   # (>=: a lap that jumps cannot leave the pit lane closed)
             if opened:
                 c.open_pits()
                 self._bump()
@@ -1047,7 +1051,7 @@ class RaceControl:
                 return {"pits": None, "two": None, "one": None, "green": None, "green_max": None}
             if self.one_more:   # (the "one to go" may be put off by the judge of "ready", up to the lap where the director takes over)
                 return {"pits": None, "two": None, "one": nxt, "green": nxt + 1, "green_max": max(nxt + 1, at + self._caution_laps_range()[1] + 1)}
-            pits = at + PITS_OPEN_LAP if not self.caution.pits_open else None
+            pits = at + self._pits_open_lap() if not self.caution.pits_open else None
             two, one = at + self._caution_laps_range()[0] - 1, max(at + self._caution_laps_range()[0], nxt)   # (the track not clear yet: the "to go" waits for the next clear crossing)
             return {"pits": pits, "two": two if two >= nxt else None, "one": one, "green": one + 1, "green_max": at + self._caution_laps_range()[1] + 1}
 

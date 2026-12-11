@@ -320,3 +320,19 @@ def test_the_one_to_go_waits_for_the_field_to_be_ready():
     far = {9: Sample(0.5, 0, 0, mono, 0.0, None), 1: Sample(0.0, 0, 0, mono, 0.0, None)}
     out = [rc2.caution_lap(9, {1: 120.0, 9: 120.0}, 100 + i, {1, 9}, far) for i in range(5)]
     assert out == [None, None, None, None, "warn"], "never ready: at the sixth lap the director is told"
+
+
+@pytest.mark.parametrize("rule, crossings_to_open", [(None, 2), ({"min_laps": 4, "max_laps": 8, "pits_open_lap": 0}, 1), ({"min_laps": 4, "max_laps": 8, "pits_open_lap": 3}, 4)])
+def test_the_pit_lane_opens_at_the_crossing_the_server_rule_names(rule, crossings_to_open):
+    # caution_laps starts at -1: the first crossing is the partial lap (0), the second is the first full lap (1) -- the default
+    rc = RaceControl()
+    rc.flag = "yellow"
+    rc.caution = Caution({1: 5.2}, 0)
+    rc.caution_laps = -1
+    rc.pace_car, rc.pace_out = 9, True
+    rc.audit = Mock()
+    if rule:
+        rc.neutralization_rule = {"caution": rule}
+    for n in range(1, 6):
+        rc.caution_lap(9, {1: 120.0, 9: 120.0}, 100 + n)
+        assert rc.caution.pits_open == (n >= crossings_to_open), (n, crossings_to_open)
