@@ -243,6 +243,18 @@ class RequiredApps(_Strict):
         return apps
 
 
+class CautionCfg(_Strict):
+    """The laps of a caution led by the pace car (NASCAR, or any yellow with a pace car): the automatic 'to go' comes once `min_laps` are done and the track is clear; if it is not clear by `max_laps` the director takes over."""
+    min_laps: int = Field(default=2, ge=2, le=10)
+    max_laps: int = Field(default=6, ge=2, le=15)
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.max_laps < self.min_laps:
+            raise ValueError("max_laps must not be below min_laps")
+        return self
+
+
 class Detectors(_Strict):
     cuts: CutRule | None = None   # None = off
     drs: DrsRule | None = None   # None = off
@@ -255,6 +267,7 @@ class Detectors(_Strict):
     give_back: GiveBackRule = Field(default_factory=GiveBackRule)
     vsc: VscCfg = Field(default_factory=VscCfg)
     pit: PitCfg = Field(default_factory=PitCfg)
+    caution: CautionCfg = Field(default_factory=CautionCfg)
     mandatory_pit: MandatoryPitRule | None = None   # None = no mandatory stop
     required_apps: RequiredApps | None = None
 
