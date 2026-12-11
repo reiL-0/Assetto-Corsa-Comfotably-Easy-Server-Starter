@@ -47,6 +47,12 @@ def test_free_pass_uses_completed_laps_not_distance_from_leader_on_track():
     assert c.lapped() == [] and c.free_pass == 2, "a removed pace car cannot remain the lap leader"
 
 
+def test_a_pack_right_behind_the_leader_across_the_line_is_not_lapped_and_the_free_pass_goes_to_the_car_really_down():
+    # Talladega 2026-12-11: the leader had crossed the line, the cars right behind it had not (counters one short, 0.02 lap behind): the free pass went to one of them, not to the car 3 laps down.
+    c = Caution({2: 10.81, 25: 10.80, 1: 10.79, 0: 7.80}, 0, completed_laps={2: 10, 25: 9, 1: 9, 0: 7})
+    assert c.lapped() == [0] and c.free_pass == 0
+
+
 def test_the_free_pass_is_the_first_lapped_car_and_only_if_it_is_eligible_never_the_next_one():
     p = field(5.20, 5.15, 4.10, 3.95)
     assert Caution(p, 0.0).free_pass == 3

@@ -23,6 +23,7 @@ from itertools import combinations
 
 from app.live.field import ring
 
+LAPPED_MIN_GAP = 0.9  # of a lap: the scoring counters only say "lapped" for a car at least this far behind the leader on the track
 CLOSE = 0.05          # of a lap: two cars further apart than this are not compared
 PASS_MARGIN = 0.005   # of a lap: how far in front a car has to be to count as having passed (on a 4 km track: 20 m)
 PASS_HOLD = 5.0       # s the swapped order has to last: a car that passes and gives the place back within this time is not a violator
@@ -81,7 +82,10 @@ class Caution:
             # A missing counter is unknown, not a zero and not a spline-based guess.
             # The leader of the scoring table may differ from the spline leader.
             top = max((self.completed_laps[c] for c in self.frozen if c in self.completed_laps), default=None)
-            return [c for c in self.frozen if top is not None and c in self.completed_laps and top - self.completed_laps[c] >= 1]
+            # ...but a counter one lap short is not enough: the leader may have crossed the line a moment before the pack right behind it (Talladega 2026-12-11: P2 was "lapped" and got the free pass over a car
+            # three laps down). It has to be nearly a lap behind on the track as well.
+            lead = self.p0[self.leader]
+            return [c for c in self.frozen if top is not None and c in self.completed_laps and top - self.completed_laps[c] >= 1 and lead - self.p0[c] >= LAPPED_MIN_GAP]
         top = self.p0[self.leader]
         return [c for c in self.frozen if top - self.p0[c] >= 1.0]
 
