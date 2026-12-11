@@ -213,3 +213,19 @@ def test_a_plan_without_automatic_race_control_starts_a_race_control_with_every_
     assert discord_config.active() is not None
     monkeypatch.setattr(settings, "own_discord_bot", False)
     assert discord_config.active() is None, "a bot saved under a former plan does not post in a plan without one"
+
+
+def test_the_caution_laps_of_the_server_reach_the_live_race_control_and_the_range_is_checked():
+    import pytest
+    from pydantic import ValidationError
+    from app.live.racecontrol import CAUTION_MAX_LAPS, CAUTION_MIN_LAPS, RaceControl
+    league._EFFECTIVE.clear()
+    sid = _server(21050, rules={"detectors": {"caution": {"min_laps": 4, "max_laps": 8}}})
+    rule = league.effective_rules(sid)["neutralization"]
+    assert rule["caution"] == {"min_laps": 4, "max_laps": 8}
+    rc = RaceControl(session_ref={"session_type": 3})
+    assert rc._caution_laps_range() == (CAUTION_MIN_LAPS, CAUTION_MAX_LAPS)   # no rule: the defaults
+    rc.neutralization_rule = rule
+    assert rc._caution_laps_range() == (4, 8)
+    with pytest.raises(ValidationError):
+        Detectors.model_validate({"caution": {"min_laps": 5, "max_laps": 3}})

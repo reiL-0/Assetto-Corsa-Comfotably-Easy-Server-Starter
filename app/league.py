@@ -476,6 +476,7 @@ def effective_rules(server_id: int) -> dict:
             if (server.session or {}).get("nascar") if server else False:
                 neutral["mode"] = "off"   # stages = a NASCAR race, whatever the league says: NASCAR has its own cautions (app/live/caution.py) and no automatic VSC/FCY touches it
             neutral["category"] = (server.session or {}).get("category") or (server.rules or {}).get("preset") or "" if server else ""
+            neutral["caution"] = det.caution.model_dump()
             neutral["vsc"] = det.vsc.model_dump()   # (how the automatic VSC/FCY is run: the server's, a league only when its rulebook says something else)
             cut = det.cuts
             cut_rule = None if (over is not None and "cuts" in over and cut is None) else _ManualCutRule(DEFAULT_CUT_RULE)

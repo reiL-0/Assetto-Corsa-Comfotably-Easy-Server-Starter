@@ -967,6 +967,11 @@ class RaceControl:
                 why.append("not_lined_up")
         return why
 
+    def _caution_laps_range(self) -> tuple[int, int]:
+        """(earliest, latest) laps of the automatic 'to go': the server's `caution` rule (Reglas del servidor), the module defaults when the rule has none."""
+        c = self.neutralization_rule.get("caution") or {}
+        return c.get("min_laps", CAUTION_MIN_LAPS), c.get("max_laps", CAUTION_MAX_LAPS)
+
     @fieldrec.capture(_lock)
     def caution_lap(self, car: int, speeds: dict[int, float], now: float, connected: set[int] | None = None, samples=None) -> str | None:
         """A car crossed the line under our caution. Only the pace car's laps count (the leader's when there is no pace car); the first crossing is a part of a lap. -> 'pits' (the first full lap is done: the pit lane opens), 'go' (at least CAUTION_MIN_LAPS
@@ -989,7 +994,7 @@ class RaceControl:
                 self.audit("caution_ready", step="one", laps=self.caution_laps, why=why, executed=not why)
                 if why:
                     self.caution_laps += 1
-                    if self.caution_laps >= CAUTION_MAX_LAPS:
+                    if self.caution_laps >= self._caution_laps_range()[1]:
                         self.one_more, self.caution_notified = False, True
                         return "warn"
                     return None   # (still "two to go": the "one to go" comes at a later crossing)
@@ -1005,24 +1010,24 @@ class RaceControl:
                 c.open_pits()
                 self._bump()
                 log.info("caution lap %s counted (car %s): the pit lane opens", self.caution_laps, car)
-            if self.caution_laps < CAUTION_MIN_LAPS - 1:
+            if self.caution_laps < self._caution_laps_range()[0] - 1:
                 return "pits" if opened else None
-                log.info("caution lap %s/%s counted (car %s): too early for the automatic to go", self.caution_laps, CAUTION_MIN_LAPS, car)
+                log.info("caution lap %s/%s counted (car %s): too early for the automatic to go", self.caution_laps, self._caution_laps_range()[0], car)
                 return None
             status = self.track_clear(speeds, self._pit_seen, now, pace_car=self.pace_car)
             stopped, involved = status.stopped, status.involved
-            self.audit("caution_clear", laps=self.caution_laps, stopped=stopped, involved=sorted(involved), min_laps=CAUTION_MIN_LAPS, max_laps=CAUTION_MAX_LAPS, executed=False)
+            self.audit("caution_clear", laps=self.caution_laps, stopped=stopped, involved=sorted(involved), min_laps=self._caution_laps_range()[0], max_laps=self._caution_laps_range()[1], executed=False)
             log.info("caution lap %s counted (car %s): stopped=%s recent_involved=%s", self.caution_laps, car, stopped, bool(involved))
             if not stopped and not involved:
-                v = "two" if self.caution_laps == CAUTION_MIN_LAPS - 1 else "go"
+                v = "two" if self.caution_laps == self._caution_laps_range()[0] - 1 else "go"
                 if v == "go" and (why := self._caution_ready(samples, speeds, connected if connected is not None else set(speeds), now)):   # (a "go" is the "one to go" itself: the same judge of "ready")
                     self.audit("caution_ready", step="go", laps=self.caution_laps, why=why, executed=False)
-                    if self.caution_laps >= CAUTION_MAX_LAPS:
+                    if self.caution_laps >= self._caution_laps_range()[1]:
                         self.caution_notified = True
                         return "warn"
                     return "pits" if opened else None
                 return "pits+two" if opened and v == "two" else v   # ("two to go" a lap before: at the next crossing it becomes the "one to go"; with the track not clear then, it waits for the "go" of a later lap)
-            if self.caution_laps >= CAUTION_MAX_LAPS:
+            if self.caution_laps >= self._caution_laps_range()[1]:
                 self.caution_notified = True
                 return "warn"
             return "pits" if opened else None
@@ -1041,10 +1046,10 @@ class RaceControl:
             if self.caution_notified:   # (the track did not clear in time: the "to go" is the director's, there is no lap to tell)
                 return {"pits": None, "two": None, "one": None, "green": None, "green_max": None}
             if self.one_more:   # (the "one to go" may be put off by the judge of "ready", up to the lap where the director takes over)
-                return {"pits": None, "two": None, "one": nxt, "green": nxt + 1, "green_max": max(nxt + 1, at + CAUTION_MAX_LAPS + 1)}
+                return {"pits": None, "two": None, "one": nxt, "green": nxt + 1, "green_max": max(nxt + 1, at + self._caution_laps_range()[1] + 1)}
             pits = at + PITS_OPEN_LAP if not self.caution.pits_open else None
-            two, one = at + CAUTION_MIN_LAPS - 1, max(at + CAUTION_MIN_LAPS, nxt)   # (the track not clear yet: the "to go" waits for the next clear crossing)
-            return {"pits": pits, "two": two if two >= nxt else None, "one": one, "green": one + 1, "green_max": at + CAUTION_MAX_LAPS + 1}
+            two, one = at + self._caution_laps_range()[0] - 1, max(at + self._caution_laps_range()[0], nxt)   # (the track not clear yet: the "to go" waits for the next clear crossing)
+            return {"pits": pits, "two": two if two >= nxt else None, "one": one, "green": one + 1, "green_max": at + self._caution_laps_range()[1] + 1}
 
     @fieldrec.capture(_lock)
     def stage_break(self, pending_crossing: bool) -> int | None:
@@ -1059,7 +1064,7 @@ class RaceControl:
             if self._pace_leads():
                 return 0
             counted = self.caution_laps + (1 if pending_crossing else 0)
-            return self.nascar.laps + max(CAUTION_MIN_LAPS - counted, 1) + 2
+            return self.nascar.laps + max(self._caution_laps_range()[0] - counted, 1) + 2
 
     def take_blocked_warning(self) -> bool:
         """True once, at the second restart-leader crossing that found the pace car not in the pits (its hub may not be reporting): the green has to be sent by hand."""
