@@ -196,6 +196,8 @@ class RaceControl:
         self.flag, self.pace_kmh = "green", None
         self.penalties: list[dict] = []
         self.notices: list[dict] = []   # on-screen messages for the hub ({id, kind, text, to, until}); `to` = a car id, -1 = everybody
+        self.stopgos: dict[int, dict] = {}   # car id -> a stop and go the director gave it: {id, need, acc, last, due}; the manager counts, from its own reading of the speed (add_stopgo / _stopgo_step)
+        self.stopgo_settled: list[tuple[int, int, bool]] = []   # (LiveDue id, car, served) of the ones that ended; the route turns them into database rows and notices (take_stopgo_settled)
         self.rev, self.ts = 0, self.clock.time()
         self.cuts_session_key = uuid.uuid4().hex
         self.session_ref = session_ref   # the ACSP session object this state belongs to (a new session replaces it)
@@ -352,8 +354,6 @@ class RaceControl:
         self._limits_counted: dict[int, float] = {}  # monotonic; session-owned, at most 256 slots, under _lock
         self._pit_lap: set[int] = set()  # pit observed during the current lap; protected by _lock
         self._pit_seen: dict[int, float] = {}  # car id -> when the hub last said it is in the pit lane
-        self.stopgos: dict[int, dict] = {}   # car id -> a stop and go the director gave it: {id, need, acc, last, due}; the manager counts, from its own reading of the speed (add_stopgo / _stopgo_step)
-        self.stopgo_settled: list[tuple[int, int, bool]] = []   # (LiveDue id, car, served) of the ones that ended; the route turns them into database rows and notices (take_stopgo_settled)
         self._visit_start: dict[int, float] = {}   # car id -> when its pit-lane visit of now began (a drive-through is served when the visit ENDS: `_close_visit`)
         self._visit_stopped: set[int] = set()      # cars that stood still at some point of that visit
         self._still_from: dict[int, float] = {}    # car id -> since when it stands still in this visit

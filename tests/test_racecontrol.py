@@ -643,3 +643,14 @@ def test_a_stop_and_go_from_the_table_writes_its_due_and_a_served_one_is_closed(
         _settle_stopgos(sess, rc)
         due = sess.exec(select(LiveDue).where(LiveDue.server_id == sid, LiveDue.seconds == 2)).one()
         assert due.state == "served", "stood the 2 s: closed, so it never becomes +2 s on the result"
+
+
+def test_a_stop_and_go_owed_survives_a_flag_change_and_its_settlement_too():
+    """A VSC / FCY / yellow / green resets the VSC state; the stop and go owed (and the list of the ones that ended, which the route turns into dues) is not part of it."""
+    rc = RaceControl(session_ref={"session_type": 3}); rc.server_id = 9
+    rc.add_stopgo(3, 60)
+    rc.stopgo_settled.append((7, 4, False))
+    for flag in ("vsc", "green"):
+        rc.set_flag(flag, 60 if flag == "vsc" else None)
+        assert 3 in rc.stopgos and rc.snapshot()["stopgo"][0]["need"] == 60, f"the stop and go is still owed after {flag}"
+        assert rc.stopgo_settled == [(7, 4, False)], f"a settled one waits for the route after {flag}"
