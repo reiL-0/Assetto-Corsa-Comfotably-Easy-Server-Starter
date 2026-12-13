@@ -20,6 +20,11 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 | 5 | Romper cosas: caídas del servidor, reinicios, desconexión, pista sin ai/, 2 bots misma plaza, banderas encadenadas, banners (check_banner_i18n, lane-assign) | lista de fallos con causa raíz y arreglo o nota | 06:00-09:00 |
 | 6 | QA final de Gemini sobre todo el diff + informe + memoria + changelog | informe en `docs/vdriver-report.md` | 09:00-10:00 |
 
+## Pistas añadidas por el dueño (2026-12-12 noche)
+- **Dirección de producto** (`docs/product-direction.md`): qué quiere lograr, UX de un tercero que quiere resolver penalizaciones y órdenes de carrera; preguntas abiertas para la mañana (NO bloquean: se avanza con la hipótesis escrita).
+- **Caza de bugs** en lo que ya hay: banners (pace car, stop and go, carriles), penalizaciones, race control. Fuentes: logs de staging, `check_*`, decompilados (cliente `acs.exe`, `acServer`), CSP local del dueño. Cada bug: causa raíz + arreglo en rama o nota.
+- Permiso: el dueño autoriza todo salvo producción; todo en staging o local; verificación final juntos al terminar.
+
 ## Registro
 (se añade debajo, una línea por hito)
 - 18:50 Rama creada; `kinematics.py` de Gemini revisado y con 4 tests verdes.
