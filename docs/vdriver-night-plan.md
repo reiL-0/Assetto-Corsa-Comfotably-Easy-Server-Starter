@@ -51,3 +51,4 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 - 2026-12-13 ~01:50 CST: hub (feat/pacepark) sin penalización nativa de drive-through; check_hub verde; pendiente: DT no cumplido = tiempo en sesión manual, startlock fuera del panel
 - 2026-12-13 ~02:10 CST: velocidad de contacto = cierre relativo desde las trayectorias (sin trayectoria, sin número); tests verdes
 - 2026-12-13 ~02:40 CST: hub sin enlace: bandera en memoria con marca, reportes retenidos, pace car a 45 s (feat/pacepark, check_hub verde); falta manager: no sancionar neutralización a hub sin informar
+- 2026-12-13 ~03:20 CST: manager: el juez de VSC/FCY no castiga a un coche cuyo hub se calló antes del despliegue (hub_blind, audit pace_hub_blind); tests verdes incl. mutación

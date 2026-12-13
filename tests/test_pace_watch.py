@@ -83,3 +83,16 @@ def test_the_adapter_gives_the_watch_the_speed_of_a_non_racing_pace_car(monkeypa
     monkeypatch.setattr(monitor, "flag_modes_peek", lambda sid: {"blue": "shadow", "danger": "shadow"})
     monitor.autoflags_tick(time.time())
     assert seen and 2 in seen[0] and seen[0][2] > 100, seen
+
+
+def test_a_car_whose_hub_went_silent_before_the_deployment_is_not_punished_by_the_pace_judge(monkeypatch):
+    rc = live_rc.RaceControl({"session_type": 3})
+    rc.vsc_start = 100.0
+    rc.hub_alive(4, 50.0)    # spoke, then went silent BEFORE the VSC (it never got the flag)
+    rc.hub_alive(5, 105.0)   # spoke after the deployment (it has the flag in memory)
+    assert rc.hub_blind(4, 130.0) and not rc.hub_blind(5, 130.0) and not rc.hub_blind(6, 130.0), "never heard = judged as always"
+    assert not rc.hub_blind(4, 55.0), "a short silence is not a lost link"
+    rc.flag, rc.pace_kmh = "vsc", 60
+    monkeypatch.setattr(rc.pacedelta, "step", lambda *a, **k: [{"car": c, "generation": 0, "level": 1, "speed_kmh": 90} for c in (4, 5, 6)])
+    found = rc.pace_tick({}, {}, 0.0, 130.0)
+    assert sorted(d["car"] for d in found) == [5, 6], "the blind one is logged, not punished"

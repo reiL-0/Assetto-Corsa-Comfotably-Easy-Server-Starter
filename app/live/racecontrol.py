@@ -77,6 +77,7 @@ NOTICE_TTL, NOTICE_MAX = 10, 64   # s a notice stays on screen (the hub counts i
 DRIVER_PITS_FOR = 15.0               # s a pit-lane report keeps a car marked «boxes» in the director's table (the hub reports the entry, not the whole stay)
 PITSPEED_GAP_S = 20.0               # s at least between two pit-lane speed sanctions of one car, and the hub has to report a new pit-lane entry in between (one per pass)
 HOLD_TTL = 3600                   # a `hold` notice (the free pass, the restart call...) stays on screen the whole caution: it is dropped when the flag leaves the cautions or when its tag is replaced (the TTL is only a ceiling)
+HUB_SILENT_S = 12.0              # a hub that has not spoken for this long (its pit report comes every 3 s under a caution) has lost the link: see hub_blind
 CUT_DT_LAPS = 3                 # laps to serve the drive-through of a cuts ladder step 0 (served = the hub reports the car in the pit lane afterwards)
 VIOLATION_LAPS = 3              # laps a car gets to serve the drive-through for passing under a caution
 INVOLVED_FOR = 15.0              # s a contact makes a car 'involved' in a caution that follows
@@ -354,6 +355,7 @@ class RaceControl:
         self._limits_counted: dict[int, float] = {}  # monotonic; session-owned, at most 256 slots, under _lock
         self._pit_lap: set[int] = set()  # pit observed during the current lap; protected by _lock
         self._pit_seen: dict[int, float] = {}  # car id -> when the hub last said it is in the pit lane
+        self._hub_seen: dict[int, float] = {}  # car id -> when its hub last spoke (a pit report or the automatic-flags question): the VSC/FCY judge does not punish a car that never got the flag
         self._visit_start: dict[int, float] = {}   # car id -> when its pit-lane visit of now began (a drive-through is served when the visit ENDS: `_close_visit`)
         self._visit_stopped: set[int] = set()      # cars that stood still at some point of that visit
         self._still_from: dict[int, float] = {}    # car id -> since when it stands still in this visit
@@ -1256,9 +1258,21 @@ class RaceControl:
 
     # ---- the VSC monitor ------------------------------------------------------------------------------------------------------------------------------------------------
     @fieldrec.capture(_lock)
+    def hub_alive(self, car_id: int, now: float | None = None) -> None:
+        """The hub of that car spoke just now."""
+        self._hub_seen[car_id] = self.clock.time() if now is None else now
+
+    def hub_blind(self, car_id: int, now: float) -> bool:
+        """True when the hub of that car went silent BEFORE the neutralization began and has not come back: it could not have shown him the flag, so the VSC/FCY judge must not punish him
+        (a hub that was heard after the deployment keeps the flag in memory, and a car whose hub was never heard is judged as always)."""
+        seen = self._hub_seen.get(car_id)
+        return seen is not None and seen < self.vsc_start and now - seen > HUB_SILENT_S
+
+    @fieldrec.capture(_lock)
     def report_pit(self, car_id: int, in_pit: bool, now: float | None = None, kmh: float | None = None, stop: dict | None = None, svc: bool = False) -> None:
         """The hub of that car says whether it is in the pit lane. Only a yes is kept (a no never cancels one), and it expires: see the module docstring. `kmh` = the manager's own reading of the car's speed
         (a visit in which the car stood still is a stop, not a drive-through); a no ends the visit (`_close_visit`)."""
+        self._hub_seen[car_id] = self.clock.time() if now is None else now   # (recorded with this call: no second tape entry)
         if not in_pit:
             with _lock:
                 if car_id in self.stopgos:   # (left the pit lane: what it had stood does not count)
@@ -2190,6 +2204,10 @@ class RaceControl:
             found += [{**d, "kind": "delta"} for d in self.pacedelta.step(mono, self.vsc_id, active, self.pace_kmh or 0, self.tolerance_kmh, nolap, {c: v for c, v in speeds.items() if c in nolap}, in_pit, punish_from, self.vsc_penalty.get("warnings"))]
             for t in self.deltajudge.take_trail():
                 self.audit("delta_sector", flag=self.flag, vsc=self.vsc_id, executed=False, **t)   # (one flat event per sector a car finished, with the delta the judge held: a list would be cut by raceaudit's 32 items / 256 nodes)
+            blind = [d for d in found if self.hub_blind(d["car"], now)]
+            for d in blind:
+                self.audit("pace_hub_blind", flag=self.flag, car=d["car"], driver=str(self.audit_guids.get(d["car"]) or ""), executed=False)
+            found = [d for d in found if d not in blind]   # (a car whose hub was silent before the deployment never saw the flag: logged, not punished)
             if not found:
                 return found
             applied, pen, flag = self.judging_continuously(), dict(self.vsc_penalty), self.flag   # (taken here, under the lock: what the caller announces is what was done)
