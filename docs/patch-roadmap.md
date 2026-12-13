@@ -66,3 +66,9 @@ Antes de construir 1, 2 y 4: `debate` (CLAUDE.md: estado compartido y escritura 
 - **Ninguna penalización nativa del juego** debe salir (ni drive-through nativo ni bandera negra nativa de salida en falso ni envío a boxes): solo los **cortes de pista que invalidan la vuelta**. Todo lo demás lo juzgan y muestran el manager y el hub.
 - **Un drive-through no cumplido se paga en tiempo**: se suma `unserved_s` al **tiempo final de carrera**. El manager ya lo hace en carreras de liga; el hueco es la sesión manual `live_only` (la deuda queda abierta y no llega a ningún resultado). Pendiente de arreglo: en sesión manual, escribir la deuda en el resultado propio del manager (o mostrarla en el panel final) en vez de descartarla.
 - **Consecuencias en el código** (por hacer, en este orden): (1) el hub deja de usar `physics.setCarPenalty(MandatoryPits)` y muestra su propio banner de «drive-through: pasa por boxes en N vueltas»; el manager sigue juzgando la visita por `pitExit`; (2) el interruptor `startlock` (START_RULE 1/2 = penalización nativa de salida en falso) **no se expone en el panel** y queda apagado por defecto; la salida en falso, si se quiere, será propia (por script/manager), no nativa; (3) el parche de memoria del cliente para el DT queda descartado.
+
+### Pace car: decisiones del dueño (2026-12-13)
+- #1 (soltar el freno tras aparcar): sin problema mientras no se mueva de su sitio → no se toca.
+- #4 (aparcado por tiempo): guiarlo a su caja **por coordenadas, no por tiempo**. Pendiente: el estado del manager publica `pc.box = [x, z]` (caja del pace car, de `pace_pits`) y el hub aparca al estar a <2 m; los 30 s y el «salto» quedan solo como respaldo.
+- #5 (rampa): subida de 5/8 a 8/10 km/h por segundo; afinar en cliente real (punto dulce: ni brusca ni lenta).
+- #3 y #6: explicados al dueño; sin cambios.
