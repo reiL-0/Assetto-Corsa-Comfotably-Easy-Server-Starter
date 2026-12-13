@@ -1,0 +1,25 @@
+# Piloto virtual (vdriver) — plan de la noche 2026-12-12 → 10:00 CDMX 2026-12-13
+
+Rama `feat/vdriver` (worktree `wt-mgr-vdriver`, desde `staging`). Nada a producción. Pruebas solo contra el sim local (puerto 19600) y staging (permiso total, ver memoria `staging-full-test-permission`).
+Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/python -m pytest`.
+
+## Método (tokens + calidad)
+- **Gemini escribe, Claude verifica.** Gemini no ve el repo: se le pega solo el código/contrato necesario. Su salida llega con entidades HTML (`&gt;`): se desescapa al guardar. Nada se acepta sin leer el diff y correr los checks.
+- **QA lo hace Gemini** (Codex cancelado): tras cada fase, `ask_gemini` recibe el diff y busca fallos; Claude verifica CADA hallazgo en el código. Máx. 2 pasadas.
+- Un commit por fase en `feat/vdriver`. Este archivo lleva el registro: al final de cada fase se anota el resultado y el siguiente paso, para retomar tras compactar contexto.
+- Salidas de comandos siempre recortadas (`| tail`, `| head`). Nada de leer archivos enteros sin necesidad.
+- Despertares: ScheduleWakeup cada ~25-30 min mientras corre algo largo; si no, se encadena trabajo.
+
+## Fases (hora CDMX aproximada)
+| # | Fase | Criterio de aceptación | Hora |
+|---|------|------------------------|------|
+| 1 | `ops/kinematics.py` (hecho) + integrarlo en `fake_client.update()` (4 ruedas, steer, rpm, marcha, roll) | tests verdes; paquete de 0x46 sigue de 64 bytes y el servidor lo acepta | 19:00-20:30 |
+| 2 | Geometría: curvatura/pendiente de la línea, offset lateral, boxes continuos (sin saltos), altura calibrada | sin saltos > 1,5 m/tick en 10 ciclos entrada-caja-salida | 20:30-23:00 |
+| 3 | Decisión: banderas, VSC/FCY, pace car, azul, adelantar con desvío, ceder, pit y relevo | carrera de 8 bots en el sim: ≥5 adelantamientos, 0 contactos, 0 trenes bloqueados | 23:00-02:30 |
+| 4 | Banco de carreras reales: sim + manager + web en staging, pilotos falsos con el hub | carrera completa (parrilla, formación tras pace car, amarilla, VSC, pit, bandera) sin que el manager vea anomalías | 02:30-06:00 |
+| 5 | Romper cosas: caídas del servidor, reinicios, desconexión, pista sin ai/, 2 bots misma plaza, banderas encadenadas, banners (check_banner_i18n, lane-assign) | lista de fallos con causa raíz y arreglo o nota | 06:00-09:00 |
+| 6 | QA final de Gemini sobre todo el diff + informe + memoria + changelog | informe en `docs/vdriver-report.md` | 09:00-10:00 |
+
+## Registro
+(se añade debajo, una línea por hito)
+- 18:50 Rama creada; `kinematics.py` de Gemini revisado y con 4 tests verdes.
