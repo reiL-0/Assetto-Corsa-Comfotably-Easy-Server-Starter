@@ -29,3 +29,5 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 (se añade debajo, una línea por hito)
 - 18:50 Rama creada; `kinematics.py` de Gemini revisado y con 4 tests verdes.
 - 19:20 Fase 1 hecha: Frame integrado en fake_client.update(), Spline.curvature, PaceBot.frame; bots (pace y race) lo usan; tests pace_bot/race_bot/kinematics/fake_client verdes.
+- 19:50 Fase 3a: RaceBot adelanta (desvío lateral 2,6 m), obedece amarilla/VSC/FCY (RaceState); QA de Gemini pedido (task kbf6v4oij).
+- 20:10 Caza de bugs (logs solo lectura): OPR producción 36 tracebacks en 48 h = `anticheat_warn/kick` guardaban `value='ai'` en columna float (se perdían los avisos y expulsiones en métricas). Arreglo + test en rama `fix/anticheat-metrics-value` (worktree wt-mgr-acmetrics, desde staging), SIN desplegar. Grid y oprweb: sin errores en 48 h.
