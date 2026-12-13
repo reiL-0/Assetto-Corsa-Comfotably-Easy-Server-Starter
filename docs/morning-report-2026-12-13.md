@@ -67,3 +67,7 @@ Para confirmar lo pendiente: `git add -A && git commit` en cada worktree (el hoo
 ### Ronda Gemini sobre los bots nuevos (ghosts / free pass / fake_client)
 Reales y corregidos con test + mutación (commit siguiente a 9b8bb1c): primera velocidad nunca tomada tal cual (rama muerta), ráfaga/salto como velocidad, free pass adelantando a un humano, `drivers[:1]` punto único de fallo, fantasmas viejos recreados cada tick. No reales: carrera de hilos sobre `d.others` (`list(dict.items())` no cede el GIL con claves int), `pace_lead` sin amarilla (no ocurre en el flujo normal; sin medir).
 Hallazgo del manager: un coche con free pass que, tras cruzar la meta, NO se pone al final de la fila no se marca como violador (el bot viejo ganó la carrera dando vueltas por delante bajo amarilla). Decisión del dueño: ¿marcarlo?
+
+### NASCAR en staging con el bot corregido (servidor 38, 16:56 CDMX)
+Etapa 1 → amarilla con pace car y free pass al coche doblado (Fito) → orden congelado → «dos para verde» → verde de la etapa 2 (vuelta 9): sin violaciones ni sanciones, y Fito arranca el último de la fila (a ~0.15 vuelta detrás del resto). Con el bot corregido, el coche con free pass ya no da vueltas por delante de todos.
+Nota: el rearmado de NASCAR tras un paro por inactividad es por diseño (`disarm_when_stopped`): un servidor de prueba que se apaga solo hay que volver a armarlo (`POST /race-control/nascar`).
