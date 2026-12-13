@@ -6,6 +6,8 @@
 -- Pure LuaJIT FFI; the environment (`env`) is injected so tests/test_pitbox.lua can run it on a fake memory.
 local ffi = require('ffi')
 
+pcall(ffi.cdef, 'int memcmp(const void*, const void*, size_t);')
+
 local M = {}
 
 M.BUILD = { stamp = 0x5a55e7a8, size = 0x15e1000 }   -- PE TimeDateStamp and SizeOfImage of the acs.exe the offsets are for
@@ -113,6 +115,20 @@ function M.take(env, slot)
   ffi.copy(p(L.me + M.OFF.avatar_pit), m, MAT)
   ffi.copy(p(L.phys + M.OFF.car_pit), m, MAT)
   ffi.copy(p(L.pitstop + M.OFF.pitstop_pos), m + VEC_FROM, 12)
+  return true
+end
+
+-- Circuit breaker: after taking a box, is the matrix still the one written? true = yes; false = something else (CSP, a reload) wrote the field: the caller must stop writing and must NOT restore over it.
+function M.verify(env, slot)
+  local L = M.locate(env)
+  if not L then return false, 'locate' end
+  local src = L.by_slot[slot]
+  if not src then return false, 'no car holds slot ' .. tostring(slot) end
+  local want = (src == L.me) and original or p(src + M.OFF.avatar_pit)
+  if not want then return false, 'nothing taken' end
+  for _, a in ipairs({ L.me + M.OFF.avatar_pit, L.phys + M.OFF.car_pit }) do
+    if ffi.C.memcmp(p(a), want, MAT) ~= 0 then return false, 'changed' end
+  end
   return true
 end
 

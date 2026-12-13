@@ -54,6 +54,13 @@ assert(P.take(env, 7)); eq(pos(av[1] + O.avatar_pit), { 70, 0, 700 }, 'slot 7')
 assert(P.take(env, 5)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'my own slot again = my original box')
 assert(P.take(env, 2)); assert(P.restore(env)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'restore')
 
+-- 2b. circuit breaker: verify is true while the box is what we wrote, false the moment something else (CSP) rewrites it; it never writes
+env, at, av, pos = fresh(); P.forget()
+assert(P.take(env, 2)); assert(P.verify(env, 2) == true)
+ffi.cast('float*', ffi.cast('uint8_t*', av[1] + O.avatar_pit))[12] = 999   -- somebody else moves it
+local good, why2 = P.verify(env, 2); assert(good == false and why2 == 'changed', tostring(why2))
+eq(pos(av[1] + O.avatar_pit), { 999, 0, 200 }, 'verify must not write')
+
 -- 3. refusals write nothing: unknown slot, another build, two Sims, a pointer on the wrong class
 local before = pos(av[1] + O.avatar_pit)
 local ok, why = P.take(env, 9); assert(not ok and why:find('no car holds slot 9'), why)
