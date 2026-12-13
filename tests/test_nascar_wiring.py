@@ -649,8 +649,8 @@ def test_to_go_tells_the_wave_around_the_restart_place_and_who_may_choose(live):
     notices = {(n['text'], n['to']) for n in r.json()['notices']}
     assert ('UNA PARA VERDE', -1) in notices
     assert ('WAVE-AROUND: pasa al pace car y al líder, y ponte al final de la fila', 5) in notices
-    assert ('REINICIO: P1 · ELIGE CARRIL (interior o exterior)', 3) in notices
-    assert ('REINICIO: P3 · sin elección: al final de tu vuelta', 5) in notices or ('REINICIO: P4 · sin elección: al final de tu vuelta', 5) in notices
+    assert ('REINICIO: P1 · CARRIL INTERIOR', 3) in notices or ('REINICIO: P1 · CARRIL EXTERIOR', 3) in notices, 'the car with the choice is handed a lane'
+    assert ('REINICIO: P3 · FILA INDIA: sin elección, al final de tu vuelta', 5) in notices or ('REINICIO: P4 · FILA INDIA: sin elección, al final de tu vuelta', 5) in notices
     assert r.json()['caution']['restart'][:2] == [3, 4] and r.json()['caution']['free_pass'] == 6
 
 
