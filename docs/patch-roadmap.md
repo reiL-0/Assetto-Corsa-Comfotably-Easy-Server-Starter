@@ -43,3 +43,21 @@ Antes de construir 1, 2 y 4: `debate` (CLAUDE.md: estado compartido y escritura 
 - **Anti-cheat por ffi: SACADO de esta fase.** Leer la lista de módulos/rutas del PC del jugador es indistinguible de spyware (rutas con el usuario de Windows, RGPD), choca con overlays legítimos y es evadible. Se queda solo: invariantes internos de física de `acs.exe`, sin rutas ni PII, con aviso/consentimiento y script auditable; y el peso de la detección en el servidor (tiempos/telemetría). 
 - **Espectadores sin plaza: aplazado** hasta consolidar parrilla, tipo de sesión y caja.
 - **Pruebas exigidas antes de staging con clientes reales:** ≥100 transiciones automáticas P→Q→R1→R2→R3 con reconexiones durante `broadcastSession` (cero panics), matriz de bordes de parrilla (llena, parcial, más coches que plazas, desconexión/reconexión, entrada tarde antes/durante/después de NEW_SESSION), integridad de `.json`/`bestLapRank`/ACSP entre R1 y R2, parche de caja con CSP en varias configuraciones y un no-op limpio con `dwrite.dll` no soportada.
+
+## Penalizaciones: el drive-through sin cumplir (petición del dueño, 2026-12-13 madrugada)
+**Síntoma:** a las 3 vueltas sin cumplirlo, el drive-through «solo desaparece»; en carrera real no se nota la sanción.
+
+**Verificado en el cliente (decompilado `acs.exe`, `PenaltyManager`):**
+- `pitPenaltyLaps` baja 1 por vuelta mientras no se esté sirviendo (`decreasePitPenaltyLaps`); «servir» = recorrer **≥160 m dentro del pit lane** (`inPitMeterCounter`, constante 160.0 en `step`), y entonces el contador se pone a 0 (cumplido).
+- El drive-through **nativo** (el de salida en falso, `pendingPenaltyType == eDriveThrough`) sí escala: con `pitPenaltyLaps == 1` y sin servir, al pasar por meta `checkBlackFlag` → `Car::setBlackFlag(true, eJumpStart)` (bandera negra).
+- NO se ha encontrado en el cliente ninguna rama que, con el contador en 0 sin servir, deje un registro en el servidor: el servidor no se entera de nada.
+
+**Lo que nuestro hub hace** (`opr_hub.lua`): manda `physics.setCarPenalty(MandatoryPits, laps)` una vez por sanción. El comentario del hub dice que «el juego manda el coche a boxes al agotarse», pero la nota de CSP del 2026-10-13 dice literalmente «no medido: qué pasa cuando un MandatoryPits llega a 0 sin cumplir». **Es probable que no pase nada (desaparece).**
+
+**Lo que el manager hace** (`app/live/racecontrol.py`): lleva su propio libro (`dt_open`, `flag_dt_open`, `drs_dt_open`); si el DT no se sirve, en carrera «normal» carga `unserved_s` segundos (10 por defecto) en el resultado. En sesión manual (`live_only`) **no llega al resultado** (4 DT quedaron abiertos en la carrera del 2026-11-14).
+
+**Qué falta decidir/hacer (en este orden):**
+1. **Sonda** (cliente real, staging): mandar `MandatoryPits 1`, no cumplirlo y ver qué pasa al pasar por meta: ¿desaparece, bandera negra, nada? Sin esto no se elige parche.
+2. **Escalado visible** (propuesta, sin parche de memoria): el hub sabe cuántas vueltas dio desde que mandó el DT; si vence sin que el manager haya registrado la visita (`pitExit`), avisa con un banner («DRIVE-THROUGH NO CUMPLIDO: +10 s») y el manager lo convierte siempre (también en `live_only`) en la sanción de resultado (`unserved_s`) y, si el dueño lo quiere, en stop&go o bandera negra tras N vueltas más.
+3. **Parche en el cliente** solo si la sonda demuestra que el juego no hace nada y no basta con el escalado: dejar el `PenaltyManager` en estado `eDriveThrough` con `rearmPitPenalty`/`pitPenaltyLaps` para que el propio cliente saque la negra al vencer (offsets de `PenaltyManager` en `Car` aún sin extraer: falta una pasada de Ghidra).
+4. Pregunta para el dueño: ¿qué debe pasar al vencer? (a) +N s, (b) stop&go de N s a la vuelta siguiente, (c) negra (descalificación) tras M vueltas. Hoy `negra auto a 6 y roja=DSQ` ya existe para conducta; ¿se aplica igual?
