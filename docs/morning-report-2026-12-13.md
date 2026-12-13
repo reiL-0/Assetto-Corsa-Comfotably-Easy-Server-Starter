@@ -54,3 +54,12 @@ Para confirmar lo pendiente: `git add -A && git commit` en cada worktree (el hoo
 - **Fallos reales corregidos:** clima que impedía arrancar acServer (viento >40, ambiente+variación >45, pista >75) también en la config cruda (nan/inf/texto/claves duplicadas/`CAR_i` sin validar, hallazgos de Gemini); pickup apagado sin Steam IDs (nadie podía entrar).
 - Suite completa 10: 0 fallos. Sin commit. No cubierto: hub CSP, pitbox y pace car en cliente real; flujos largos del manager con servidor vivo; staging (exige commit).
 
+
+## Pruebas NASCAR en staging con bots (servidor 38, 2026-12-13 tarde CDMX)
+
+- Ciclo automático completo sin intervención: fin de etapa → amarilla `source=nascar` → pace car, boxes abiertos, free pass al único doblado, orden congelado, «dos para verde», carriles de reinicio, verde, etapa 2. Cero sanciones ni violaciones.
+- Bot conectado a media carrera (Gus) y cortado a la fuerza durante la amarilla: sin errores ni sanciones.
+- Reinicio del manager (`systemctl restart acm-staging`) con acServer vivo: el manager se re-acopla (`re-attached to 1 running acServer`), pero la caución y el motor NASCAR viven solo en memoria. Prueba confundida: la carrera de 14 vueltas terminó justo entonces; repetir con una caución limpia (pendiente).
+- Carrera que llega a la bandera con la amarilla de etapa 1 aún activa (pace car ausente 9 vueltas): todos terminan 14 vueltas (Fito 12), sin sanciones, nueva carrera con rolling start. Pace car sale en `results` de acServer (comportamiento de acServer).
+- Fallo real del arnés (no del manager) corregido en `be2a57c`: `fake_client` tomaba como slot el SEGUNDO byte del handshake (6) en vez del primero (9, el que acServer registra); el bot enviaba su UDP como el coche 6 (Fito) y el manager nunca vio al pace car. 
+- Límite honesto: el bloqueo físico de parrilla lo hace el hub CSP dentro del juego; con bots solo se comprueba que el manager detecta movimiento y emite el bloqueo.
