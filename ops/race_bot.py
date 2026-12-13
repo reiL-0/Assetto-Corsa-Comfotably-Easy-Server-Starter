@@ -105,7 +105,7 @@ class RaceBot:
         elif b.path == "fast" and flag in ("yellow", "checkered"):
             v = min(v, self.pace * YELLOW_FACTOR)
         for o in others:
-            if o is self or o.bot.path != b.path:
+            if o is self or o.bot.path != b.path or (b.path == "pit" and o.bot.parked):   # (a car standing in its box is beside the lane: the ones going by do not queue behind it)
                 continue
             gap = (o.bot.s - b.s) % b.fast.total if b.path == "fast" else o.bot.s - b.s
             if b.path == "fast" and abs(o.bot.lateral - b.lateral) > SIDE_M:
@@ -185,7 +185,7 @@ class RaceBot:
                 self.pits += 1
         self.decide_pass(others)
         mode = "in" if self.want_pit else "lead"
-        return b.step(dt, mode, max(0.1, self.target(others)) if mode == "lead" or b.path == "fast" else pb.PIT_KMH)   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
+        return b.step(dt, mode, max(0.1, self.target(others)))   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
 
 
 def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event):

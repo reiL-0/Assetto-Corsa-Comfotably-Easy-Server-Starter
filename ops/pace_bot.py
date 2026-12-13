@@ -36,6 +36,7 @@ PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may s
 BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
 LATERAL_MPS = 1.2   # m/s a car moves sideways to pass or to let by (a lane change over ~2 s)
+LINE_M = 40.0   # a pit lane further than this from the start/finish line has no line of its own to count laps on
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
 BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
 NO_BOX_WAIT = 600.0   # s before looking again when the track has no box for this slot (joining and leaving every few seconds would fill the chat)
@@ -126,6 +127,8 @@ class PaceBot:
         self.entry = fast.nearest(pit.pts[0])   # where the pit lane leaves the fast line, and where it comes back
         self.exit = fast.nearest(pit.pts[-1])
         self.box = pit.total / 2
+        i = min(range(len(pit.pts)), key=lambda k: math.dist(pit.pts[k], fast.pts[0]))   # where the start/finish line crosses the pit lane: a lap through the pits is closed there (the line runs across both)
+        self.pit_line = pit.cum[i] if math.dist(pit.pts[i], fast.pts[0]) < LINE_M else None
         self.up, self.down = PC_UP, PC_DOWN   # km/h per second it may speed up / slow down (a race bot, ops/race_bot.py, drives harder than a pace car)
         self.reset()
 
@@ -175,10 +178,11 @@ class PaceBot:
             return None
         if self.parked and not lead:
             self.top = 0.0
+            self.lap_s += dt   # (the clock of the lap runs while it stands in its box: a pit stop is part of the lap)
             return None
         self.parked = False
         if self.path == "pit":
-            goal = min(kmh, PIT_KMH) if lead else PIT_KMH   # (the pit lane limit is respected both ways)
+            goal = min(kmh, PIT_KMH) if lead or kmh > 0 else PIT_KMH   # (the pit lane limit is respected both ways; coming in with a speed asked for (a race bot behind another car) it may be slower)
             if not lead and self.s < self.box:   # coming in: it brakes for its box instead of stopping dead from the pit speed
                 goal = min(goal, max(STOP_KMH, math.sqrt(2 * PC_DOWN / 3.6 * (self.box - self.s)) * 3.6))
         else:
@@ -194,9 +198,15 @@ class PaceBot:
         self.s += move
         lap = None
         if self.path == "pit":
+            if self.pit_line is not None and prev < self.pit_line <= self.s:   # the line of the pit lane: it closes the lap like the one on the track (the first one is the out lap)
+                if self.laps:
+                    lap = int(self.lap_s * 1000)
+                self.laps += 1
+                self.lap_s = 0.0
             if lead and self.s >= self.pit.total:   # out of the pit lane onto the fast line, at its exit
                 self.path, self.s = "fast", self.exit + (self.s - self.pit.total)
-                self.lap_s = 0.0   # (the out lap does not count)
+                if self.pit_line is None:
+                    self.lap_s = 0.0   # (the out lap does not count)
             elif not lead and self.s >= self.box:
                 if prev < self.box:
                     self.s = self.box   # (the last step does not carry it past: beside the line it must stand exactly in its box)

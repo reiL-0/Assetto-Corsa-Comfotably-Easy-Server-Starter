@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import math
 import sys
 from pathlib import Path
@@ -21,14 +22,16 @@ pb = rb.pb
 DT = 1 / pb.HZ
 
 
-def build(lines: Path, cars: int, pace_lo: float, pace_hi: float):
+def build(lines: Path, cars: int, pace_lo: float, pace_hi: float, pit_every: float = 0.0, stop_s: float = 15.0, boxes: dict | None = None):
     fast, pit = pb.Spline.load(lines / "fast_lane.ai", True), pb.Spline.load(lines / "pit_lane.ai", False)
     racers = []
     for i in range(cars):
         bot = pb.PaceBot(fast, pit)
+        if boxes and str(i) in boxes:   # its own box of the track (AC_PIT_<slot>, ops/extract_pits.py): without it every car stops in the middle of the pit lane
+            bot.use_box(boxes[str(i)][0], boxes[str(i)][2])
         bot.grid(i)
         pace = pace_hi - (pace_hi - pace_lo) * i / max(cars - 1, 1) if i % 2 == 0 else pace_lo + (pace_hi - pace_lo) * (i % 3) / 3   # (a mixed field: not ordered by pace, so there is something to overtake)
-        racers.append(rb.RaceBot(bot, pace))
+        racers.append(rb.RaceBot(bot, pace, pit_every + 7 * i if pit_every else 0.0, stop_s))   # (staggered: not everybody in the pit lane at once)
     return racers
 
 
@@ -46,7 +49,7 @@ def run(racers, laps: int, flags=(), max_s: float = 3600.0):
     for r in racers:
         r.state = state
     kins = [pb.kinematics.Kinematics() for _ in racers]
-    stats = dict(closest=1e9, jump=0.0, brake=0.0, lateral_v=0.0, over=0.0, laps=[[] for _ in racers])
+    stats = dict(closest=1e9, jump=0.0, brake=0.0, lateral_v=0.0, over=0.0, laps=[[] for _ in racers], cross=[[] for _ in racers])
     prev = [r.bot.pose()[:3] for r in racers]
     pv = [r.kmh for r in racers]
     t, flags = 0.0, list(flags)
@@ -57,6 +60,9 @@ def run(racers, laps: int, flags=(), max_s: float = 3600.0):
             lap = r.step(DT, racers)
             if lap:
                 stats["laps"][i].append(lap / 1000)
+            if lap or r.bot.laps != getattr(r, "_nl", r.bot.laps):
+                stats["cross"][i].append(t)
+            r._nl = r.bot.laps
             x, y, z, yaw, vel, _ = r.bot.pose()
             px, py, pz = prev[i]
             stats["jump"] = max(stats["jump"], math.dist((x, y, z), (px, py, pz)) - r.kmh / 3.6 * DT)   # (more than it should have moved)
@@ -83,16 +89,21 @@ def main():
     ap.add_argument("--cars", type=int, default=8)
     ap.add_argument("--laps", type=int, default=4)
     ap.add_argument("--pace", default="150:190", help="slowest:fastest km/h on a straight")
+    ap.add_argument("--pit-every", type=float, default=0.0, help="seconds of driving between pit stops (0 = none)")
     ap.add_argument("--flag", default="", help="name@seconds[:pace_kmh],... e.g. vsc@300:80,green@360")
     a = ap.parse_args()
     lo, hi = map(float, a.pace.split(":"))
-    racers = build(Path(a.lines), a.cars, lo, hi)
+    boxes_file = Path(a.lines).parent / f"{Path(a.lines).name}.json"   # (<track>/<config>.json beside <track>/<config>/ in the manager's pace_pits layout)
+    boxes = json.loads(boxes_file.read_text()) if boxes_file.exists() else None
+    racers = build(Path(a.lines), a.cars, lo, hi, a.pit_every, boxes=boxes)
     st = run(racers, a.laps, parse_flags(a.flag))
     print(f"simulated {st['time']:.0f} s, {a.cars} cars")
     for i, laps in enumerate(st["laps"]):
-        print(f"  car {i} (pace {racers[i].pace:.0f}): laps {[round(x, 1) for x in laps]}  passes {racers[i].passes}")
+        print(f"  car {i} (pace {racers[i].pace:.0f}): laps {[round(x, 1) for x in laps]}  passes {racers[i].passes} pits {racers[i].pits}")
     print(f"closest {st['closest']:.2f} m | biggest jump {st['jump']:.2f} m | hardest braking {st['brake']:.1f} m/s2 | sideways {st['lateral_v']:.2f} m/s | over-grip {st['over']:.1f} m/s2")
-    bad = st["jump"] > 0.5 or st["closest"] < 1.8 or st["over"] > 3.0   # (over: lateral acceleration above 1.25 x the grip it was given by more than 3 m/s2)
+    lost = [round(sum(l) - (c[-1] - c[0]), 1) for l, c in zip(st["laps"], st["cross"]) if len(c) > 1]
+    print(f"seconds of the race the lap times do not account for (per car): {lost}")
+    bad = any(abs(x) > 0.5 for x in lost) or st["jump"] > 0.5 or st["closest"] < 1.8 or st["over"] > 3.0   # (over: lateral acceleration above 1.25 x the grip it was given by more than 3 m/s2)
     print("FAIL" if bad else "OK")
     sys.exit(1 if bad else 0)
 
