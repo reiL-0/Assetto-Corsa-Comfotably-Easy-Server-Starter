@@ -16,6 +16,10 @@ client = TestClient(app, headers=ADMIN)
 
 
 def _setup(start_in: float, reminders=(60, 10), duration=None, practice_min=None):
+    with Session(engine) as s:   # (other test files leave their own schedules in this shared database, one «running» for a race long gone: the tick would announce its end too)
+        for old in s.exec(select(Schedule)).all():
+            s.delete(old)
+        s.commit()
     sid = client.post("/api/v1/servers", json={"name": "SchedServer"}).json()["id"]
     client.put(f"/api/v1/servers/{sid}/wake", json={"mode": "window"})   # new servers default to always
     session = {"name": "x", "track": "spa", "cars": ["bmw"], **({"practice_min": practice_min} if practice_min else {})}
