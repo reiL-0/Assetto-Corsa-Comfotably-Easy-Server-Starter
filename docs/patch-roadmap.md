@@ -72,3 +72,7 @@ Antes de construir 1, 2 y 4: `debate` (CLAUDE.md: estado compartido y escritura 
 - #4 (aparcado por tiempo): guiarlo a su caja **por coordenadas, no por tiempo**. Pendiente: el estado del manager publica `pc.box = [x, z]` (caja del pace car, de `pace_pits`) y el hub aparca al estar a <2 m; los 30 s y el «salto» quedan solo como respaldo.
 - #5 (rampa): subida de 5/8 a 8/10 km/h por segundo; afinar en cliente real (punto dulce: ni brusca ni lenta).
 - #3 y #6: explicados al dueño; sin cambios.
+
+### Pérdida de enlace del hub durante una carrera (2026-12-13)
+Hoy (`opr_hub.lua`): sin estado fresco >12 s (`DEADMAN`) el hub suelta bandera y ritmo («CONTROL DESCONECTADO: bandera y ritmo liberados») y el pace car entra a boxes; las banderas automáticas personales exigen estado de <5 s. El manager sigue **juzgando** al piloto con los datos del servidor aunque el hub no lo avise → el piloto es sancionado sin ver la bandera.
+Regla del dueño: en carrera no debe detenerse todo por un corte. Propuesta: (1) la última bandera neutralizadora conocida (amarilla/VSC/FCY/roja) **se mantiene** en pantalla hasta que llegue un estado fresco que diga otra cosa, marcada «SIN ENLACE»; nunca se libera sola; (2) el pace car sí vuelve a boxes, pero tras 45 s sin enlace, no 12; (3) el manager anota el corte (audit) y **no sanciona por neutralización** a un coche cuyo hub lleva >12 s sin informar. Por hacer en staging con prueba de corte de red.
