@@ -287,12 +287,13 @@ class RaceBot:
                     if not self._lane_busy(other, others):
                         b.lateral_goal = other
             return
+        free = self.has_free_pass()
         if abs(b.lateral) > SIDE_M / 2:   # still off the line from the last one: first back, then it looks again
             self._back_to_line(others)
             return
         if max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 25.0, 50.0, 75.0)) > PASS_MAX_CURV:   # (a driver starts a pass on a straight or in a braking zone, not in the middle of a bend)
             return
-        seen = [(fast_pos_of(o), o) for o in others if o is not self]
+        seen = [(fast_pos_of(o), o) for o in others if o is not self and not (free and isinstance(o, RaceBot))]   # (the free pass car goes past the pace car, a ghost; the cars of the line it queues behind)
         for (os_, lat), o in sorted(((q, o) for q, o in seen if q is not None), key=lambda t: (t[0][0] - b.s) % b.fast.total):   # nearest ahead first
             gap = (os_ - b.s) % b.fast.total
             if lat is None:

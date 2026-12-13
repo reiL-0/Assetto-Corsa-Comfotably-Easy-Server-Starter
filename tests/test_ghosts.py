@@ -83,3 +83,32 @@ def test_ghosts_of_cars_that_are_ours_or_gone_are_dropped(tmp_path):
     seen = {}
     assert len(gh.update(seen, [D()], fast, pit, 5.5)) == 1 and 9 in seen   # (car 1 is the driver's own)
     assert gh.update(seen, [D()], fast, pit, 5.0 + gh.STALE_S + 1) == []
+
+
+def _free_pass_car(tmp_path):
+    me = rb.RaceBot(t.make(tmp_path), 200.0)
+    me.bot.path, me.bot.s, me.bot.top, me.bot.parked = "fast", 100.0, 200.0, False
+    me.car_id = 6
+    me.state.flag, me.state.pace_lead, me.state.free_pass = "yellow", True, 6
+    return me
+
+
+def test_the_free_pass_car_goes_round_the_pace_car_but_queues_behind_the_cars_of_the_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(rb, "PASS_MAX_CURV", 1.0)   # (the toy circle is a bend all the way round)
+    fast, pit = lines(tmp_path)
+    g = gh.Ghost(fast, pit)   # the pace car: seen from outside, a ghost
+    for k in range(3):
+        g.see(k * 0.1, *at(fast, 140.0 + 1.0 * k, 0.0))
+    me = _free_pass_car(tmp_path)
+    for _ in range(30):
+        me.decide_pass([me, g])
+    assert me.bot.lateral_goal != 0.0, "it must go out round the pace car"
+    slow = rb.RaceBot(t.make(tmp_path), 120.0)   # a car of the line, another bot
+    slow.bot.path, slow.bot.s, slow.bot.top, slow.bot.parked = "fast", 140.0, 40.0, False
+    me = _free_pass_car(tmp_path)
+    for _ in range(30):
+        me.decide_pass([me, slow])
+    assert me.bot.lateral_goal == 0.0, "it must not pass the cars of the line"
+    me.state.free_pass = None   # no free pass: nobody passes under the yellow either
+    me.decide_pass([me, g])
+    assert me.bot.lateral_goal == 0.0
