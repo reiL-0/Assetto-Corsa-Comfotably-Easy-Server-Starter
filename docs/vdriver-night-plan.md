@@ -47,3 +47,4 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 - 2026-12-13 ~00:35 CST: pitbox: Sim cacheado (un solo escaneo), escritura a medias deshecha; tests y mutaciones
 - 2026-12-13 ~00:50 CST: penalizaciones: DT sin cumplir (verificado en cliente: el nativo escala a negra; el MandatoryPits del hub nunca se midió) documentado en docs/patch-roadmap.md, con sonda y opciones
 - 2026-12-13 ~01:10 CST: pitbox: hallazgos de Gemini aplicados (matriz válida, clave de sesión, verify en los 3 sitios, caché del Sim se olvida); decisión: sin penalizaciones nativas, DT no cumplido = tiempo al final (docs/patch-roadmap.md)
+- 2026-12-13 ~01:30 CST: plan de cierre 1.0 / Banners 2.0 en docs/v1-closure-plan.md (velocidad de contacto falsa localizada en detectors.py)
