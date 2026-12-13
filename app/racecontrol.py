@@ -24,6 +24,7 @@ import json
 import math
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -1840,7 +1841,7 @@ def _restart(inst, rc, to_go: int) -> dict:
     for car in waved:
         _say(rc, "WAVE-AROUND: pasa al pace car y al líder, y ponte al final de la fila", "race", car, hold=f"wave-{car}")
     for i, car in enumerate(order, 1):
-        _say(rc, f"REINICIO: P{i}" + (" · ELIGE CARRIL (interior o exterior)" if car in choosers else " · sin elección: al final de tu vuelta"), "race", car, hold=f"restart-{car}")
+        _say(rc, f"REINICIO: P{i}" + (f" · CARRIL {random.choice(('INTERIOR', 'EXTERIOR'))}" if car in choosers else " · FILA INDIA: sin elección, al final de tu vuelta"), "race", car, hold=f"restart-{car}")   # (the manager hands each car that has the choice a lane AT RANDOM; the game cannot force it: it is a notice)
     return rc.snapshot()
 
 
