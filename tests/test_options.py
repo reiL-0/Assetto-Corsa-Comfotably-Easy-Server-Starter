@@ -238,3 +238,29 @@ def test_lifting_the_block_with_a_vote_field_in_the_same_request_and_after_a_raw
     assert api.put(f"{V}/servers/{sid}/server_cfg.ini", content=ini).status_code == 200   # now every value is text, as after an import
     srv = _apply(sid, block_votes=False).json()["config"]["SERVER"]
     assert (srv["KICK_QUORUM"], srv["VOTING_QUORUM"], srv["VOTE_DURATION"]) == (85, 80, 20)
+
+
+def test_the_start_is_locked_until_the_lights_unless_the_server_hands_it_to_the_games_rule():
+    """With the hub the game's penalties are off, START_RULE included (locked until green). A server may hand the start back to the game: its own START_RULE (1 teleport, 2 drive-through) then applies."""
+    from app.services import ini_generator as g
+    ports = {"tcp": 1, "udp": 1, "http_internal": 2, "plugin": 3, "plugin_local": 4}
+    cfg = lambda rule: {"SERVER": {"START_RULE": rule, "TRACK": "t"}}   # noqa: E731
+    out = lambda lock, rule: g.server_cfg(cfg(rule), ports, False, True, 0, None, lock)   # noqa: E731
+    assert "START_RULE=0" in out(True, 2)   # default: the manager's lock wins over the file
+    assert "START_RULE=2" in out(False, 2) and "RACE_GAS_PENALTY_DISABLED=1" in out(False, 2)   # the rest of the game's penalties stay off
+    assert "START_RULE=1" in out(False, 0)   # «the game decides» with a lock value in the file: the teleport, never the lock again
+
+
+def test_the_start_rule_switch_is_per_server_and_keeps_the_other_switches():
+    from conftest import ADMIN
+    from fastapi.testclient import TestClient
+    from app.main import app
+    api = TestClient(app, headers=ADMIN)
+    sid = api.post("/api/v1/servers", json={"name": "Start"}).json()["id"]
+    assert api.get(f"/api/v1/servers/{sid}").json()["start_lock"] is True
+    r = api.put(f"/api/v1/servers/{sid}/csp_scripts", json={"hub": True, "trainer": False, "startlock": False})
+    assert r.json()["start_lock"] is False and r.json()["csp_scripts"]["trainer"] is False
+    r = api.put(f"/api/v1/servers/{sid}/csp_scripts", json={"hub": True, "trainer": True})   # an older panel does not know the switch: it stays as it was
+    assert r.json()["start_lock"] is False
+    r = api.put(f"/api/v1/servers/{sid}/csp_scripts", json={"hub": True, "trainer": True, "startlock": True})
+    assert r.json()["start_lock"] is True

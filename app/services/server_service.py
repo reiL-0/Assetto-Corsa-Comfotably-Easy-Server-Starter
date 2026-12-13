@@ -283,7 +283,7 @@ def write_instance(s: Server) -> Path:
         link = d / name
         if bin_dir and not link.exists() and (bin_dir / name).is_dir():
             link.symlink_to(bin_dir / name)
-    (d / "cfg" / "server_cfg.ini").write_text(ini_generator.server_cfg(practicekeep.with_grip(s.config, (kept.grip if (kept := practicekeep.load(s.id)) else None)), ports(s.base_port), bool(s.welcome or csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session).strip()), csp.hub_enabled(s.csp_off), csp.min_build_for(s.csp_off), s.entry_list))
+    (d / "cfg" / "server_cfg.ini").write_text(ini_generator.server_cfg(practicekeep.with_grip(s.config, (kept.grip if (kept := practicekeep.load(s.id)) else None)), ports(s.base_port), bool(s.welcome or csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session).strip()), csp.hub_enabled(s.csp_off), csp.min_build_for(s.csp_off), s.entry_list, csp.start_locked(s.csp_off)))
     (d / "cfg" / "entry_list.ini").write_text(ini_generator.entry_list(s.entry_list))
     welcome = d / "cfg" / "welcome.txt"
     extra = csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session)

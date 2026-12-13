@@ -49,7 +49,7 @@ def _int(v, default: int) -> int:
         return default
 
 
-def server_cfg(config: dict[str, dict[str, Scalar]], p: dict[str, int], has_welcome: bool, game_penalties_off: bool = False, csp_min_build: int = 0, entries: list | None = None) -> str:
+def server_cfg(config: dict[str, dict[str, Scalar]], p: dict[str, int], has_welcome: bool, game_penalties_off: bool = False, csp_min_build: int = 0, entries: list | None = None, lock_start: bool = True) -> str:
     """server_cfg.ini with the allocated ports `p` merged into [SERVER] (user values win, except the game's own penalties when `game_penalties_off`: those are always off)."""
     sections = {name: dict(kv) for name, kv in config.items()}
     server = sections.setdefault("SERVER", {})
@@ -63,7 +63,9 @@ def server_cfg(config: dict[str, dict[str, Scalar]], p: dict[str, int], has_welc
         server.pop("WELCOME_MESSAGE", None)
     server.setdefault("UDP_PLUGIN_ADDRESS", f"127.0.0.1:{p['plugin_local']}")
     if game_penalties_off:
-        server.update(GAME_PENALTIES_OFF)
+        server.update({k: v for k, v in GAME_PENALTIES_OFF.items() if lock_start or k != "START_RULE"})   # (lock_start False: the game's own jump-start rule, the one the admin set in START_RULE, stays; with 1 or 2 the gearbox is free 12 s before the lights)
+        if not lock_start and _int(server.get("START_RULE"), 0) not in (1, 2):
+            server["START_RULE"] = 1   # (nothing valid asked for: the game's teleport to the pits; 0 would be the lock again)
     # acServer refuses to start when an entry's BALLAST > MAX_BALLAST_KG (default 100): raise the limit to the heaviest entry, never lower it
     limit, need = _int(server.get("MAX_BALLAST_KG"), 100), max((_int(c.get("BALLAST"), 0) for c in entries or []), default=0)
     if need > limit:

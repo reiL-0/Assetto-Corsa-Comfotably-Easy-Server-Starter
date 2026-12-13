@@ -53,6 +53,7 @@ class ServerOut(BaseModel):
     integrity_extras: bool = False
     welcome: str = ""
     csp_extra: str = ""
+    start_lock: bool = True  # False: the game's own jump-start rule applies (csp_off token `startlock`)
     csp_scripts: dict[str, bool] = {}  # {hub, trainer, nascar}: which OPR CSP scripts this server sends (app/csp.py)
     weather_plan: dict | None = None  # played to CSP clients as hidden chat commands (app/live/cspweather.py)
     session: dict | None = None  # the last SessionIn applied through /apply (None for a server never set up from the panel)
@@ -401,6 +402,7 @@ class CspExtraIn(BaseModel):
 class CspScriptsIn(BaseModel):
     hub: bool
     trainer: bool
+    startlock: bool | None = None   # True (default): cars locked until the lights go out (START_RULE 0); False: the game's own START_RULE (1 teleport to the pits, 2 drive-through) applies and the gearbox is free 12 s before the lights; not sent = as it was
     nascar: bool | None = None   # the NASCAR caution banners of the hub (they load only when the session asks for NASCAR, see csp.nascar_requested); not sent = as it was
 
 

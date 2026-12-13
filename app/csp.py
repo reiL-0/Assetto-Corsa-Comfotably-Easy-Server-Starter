@@ -46,6 +46,11 @@ def hub_enabled(csp_off: str = "") -> bool:
     return settings.csp_hub and "hub" not in scripts_off(csp_off)
 
 
+def start_locked(csp_off: str = "") -> bool:
+    """Whether the manager keeps the cars locked until the lights go out (START_RULE 0, the default). The token `startlock` in `Server.csp_off` hands the start to the game's own jump-start rule."""
+    return "startlock" not in scripts_off(csp_off)
+
+
 def min_build_for(csp_off: str = "") -> int:
     """The minimum CSP build the server's TRACK must demand (0 = none): only where the hub is sent, since it is the hub's penalties that need every driver to run CSP."""
     return settings.csp_min_build or 0 if hub_enabled(csp_off) else 0
