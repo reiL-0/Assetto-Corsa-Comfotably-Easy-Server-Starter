@@ -46,3 +46,4 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 - 2026-12-13 ~00:20 CST: pitbox.lua pasa a ReadProcessMemory/WriteProcessMemory (una página liberada = fallo, no cierre del juego), búfer del escaneo anclado contra el GC, test con puntero basura; 7/7 mutaciones
 - 2026-12-13 ~00:35 CST: pitbox: Sim cacheado (un solo escaneo), escritura a medias deshecha; tests y mutaciones
 - 2026-12-13 ~00:50 CST: penalizaciones: DT sin cumplir (verificado en cliente: el nativo escala a negra; el MandatoryPits del hub nunca se midió) documentado en docs/patch-roadmap.md, con sonda y opciones
+- 2026-12-13 ~01:10 CST: pitbox: hallazgos de Gemini aplicados (matriz válida, clave de sesión, verify en los 3 sitios, caché del Sim se olvida); decisión: sin penalizaciones nativas, DT no cumplido = tiempo al final (docs/patch-roadmap.md)

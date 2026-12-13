@@ -100,7 +100,7 @@ local function is(env, a, vtable) return plausible(a) and rd(env, a) == vtable e
 local function put(env, addr, src, n) return env.write(addr, src, n) end
 
 -- Looks everything up and checks it: returns a table with the addresses, or nil and the reason.
-function M.locate(env)
+local function locate(env)
   local b = env.base
   local lo, hi = rd(env, b + 0x3c, 1), rd(env, b + 0x3d, 1)
   if not lo or not hi then return nil, 'build' end
@@ -138,22 +138,37 @@ function M.locate(env)
     local id = plausible(net) and rd(env, net + M.OFF.net_session_id, 1)
     if id then by_slot[id] = cars[i] end
   end
-  return { me = me, phys = phys, pitstop = pitstop, by_slot = by_slot, my_slot = my_slot }
+  return { me = me, phys = phys, pitstop = pitstop, by_slot = by_slot, my_slot = my_slot, key = string.format('%x:%x:%x:%x:%d', sim, client, me, phys, my_slot) }
 end
 
-local original   -- this car's own box, kept the first time so `restore` can put it back
+function M.locate(env)
+  local L, why = locate(env)
+  if not L then SIM_AT = nil end   -- a cached Sim that fails any later check is forgotten: the next call scans again
+  return L, why
+end
 
+local original, orig_key, expected   -- this car's own box (kept the first time, per session key) · the session it belongs to · the matrix last written (what verify checks)
+
+local function finite_box(m)   -- 16 floats: all finite, last column of rows 1-3 zero and M44 = 1 (an AC mat44f); a freed object read by mistake fails this
+  local f = ffi.cast('float*', m)
+  for i = 0, 15 do local v = f[i]; if v ~= v or v == math.huge or v == -math.huge or math.abs(v) > 1e7 then return false end end
+  return f[3] == 0 and f[7] == 0 and f[11] == 0 and f[15] == 1
+end
+
+-- The caller must NOT call this while the car is in the pit lane or in a stop (a frame read by the physics thread half way is harmless on track, not in a stop).
 -- Takes the box of `slot`. Returns true, or nil and the reason (nothing was written then).
 function M.take(env, slot)
   local L, why = M.locate(env)
   if not L then return nil, why end
   local src = L.by_slot[slot]
   if not src then return nil, 'no car holds slot ' .. tostring(slot) end
-  if not original then original = env.read(L.me + M.OFF.avatar_pit, MAT) end
+  if orig_key ~= L.key then original, orig_key, expected = env.read(L.me + M.OFF.avatar_pit, MAT), L.key, nil end   -- another session/car: the saved box is not ours any more
   if not original then return nil, 'read' end
+  if not finite_box(original) then original, orig_key = nil, nil; return nil, 'own box invalid' end
   -- the box to take: the ORIGINAL matrix of that car (read before anyone patched it); for the local slot it is ours
   local m = (src == L.me) and original or env.read(src + M.OFF.avatar_pit, MAT)
   if not m then return nil, 'read' end
+  if not finite_box(m) then return nil, 'box invalid' end
   local prev = env.read(L.me + M.OFF.avatar_pit, MAT)   -- what is there now, to undo a half-done write
   local pv = env.read(L.pitstop + M.OFF.pitstop_pos, 12)
   if not (put(env, L.me + M.OFF.avatar_pit, m, MAT) and put(env, L.phys + M.OFF.car_pit, m, MAT) and put(env, L.pitstop + M.OFF.pitstop_pos, m + VEC_FROM, 12)) then
@@ -162,6 +177,7 @@ function M.take(env, slot)
     end
     return nil, 'write'
   end
+  expected = ffi.new('uint8_t[?]', MAT); ffi.copy(expected, m, MAT)
   return true
 end
 
@@ -169,13 +185,11 @@ end
 function M.verify(env, slot)
   local L = M.locate(env)
   if not L then return false, 'locate' end
-  local src = L.by_slot[slot]
-  if not src then return false, 'no car holds slot ' .. tostring(slot) end
-  local want = (src == L.me) and original or env.read(src + M.OFF.avatar_pit, MAT)
-  if not want then return false, 'nothing taken' end
-  for _, a in ipairs({ L.me + M.OFF.avatar_pit, L.phys + M.OFF.car_pit }) do
-    local have = env.read(a, MAT)
-    if not have or ffi.C.memcmp(have, want, MAT) ~= 0 then return false, 'changed' end
+  if not expected or orig_key ~= L.key then return false, 'nothing taken' end   -- another session: what was written belongs to the old one
+  local places = { { L.me + M.OFF.avatar_pit, MAT, 0 }, { L.phys + M.OFF.car_pit, MAT, 0 }, { L.pitstop + M.OFF.pitstop_pos, 12, VEC_FROM } }
+  for _, pl in ipairs(places) do
+    local have = env.read(pl[1], pl[2])
+    if not have or ffi.C.memcmp(have, expected + pl[3], pl[2]) ~= 0 then return false, 'changed' end
   end
   return true
 end
@@ -184,12 +198,13 @@ function M.restore(env)
   if not original then return nil, 'nothing taken' end
   local L, why = M.locate(env)
   if not L then return nil, why end
+  if orig_key ~= L.key then return nil, 'other session' end   -- never write the box of an old session over a new one
   if not (put(env, L.me + M.OFF.avatar_pit, original, MAT) and put(env, L.phys + M.OFF.car_pit, original, MAT) and put(env, L.pitstop + M.OFF.pitstop_pos, original + VEC_FROM, 12)) then
     return nil, 'write'
   end
   return true
 end
 
-function M.forget() original = nil; SIM_AT = nil end   -- for tests: a new session of the game starts without a saved box
+function M.forget() original, orig_key, expected = nil, nil, nil; SIM_AT = nil end   -- for tests: a new session of the game starts without a saved box
 
 return M
