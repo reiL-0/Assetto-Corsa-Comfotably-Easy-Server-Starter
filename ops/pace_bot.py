@@ -36,6 +36,7 @@ PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may s
 BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
 LATERAL_MPS = 1.2   # m/s a car moves sideways to pass or to let by (a lane change over ~2 s)
+SEAM_M = 15.0   # m over which the gap between the pit lane line and the fast line (up to ~1 m on real tracks) is closed after the car moves from one to the other
 LINE_M = 40.0   # a pit lane further than this from the start/finish line has no line of its own to count laps on
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
 BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
@@ -128,7 +129,13 @@ class PaceBot:
         self.exit = fast.nearest(pit.pts[-1])
         self.box = pit.total / 2
         i = min(range(len(pit.pts)), key=lambda k: math.dist(pit.pts[k], fast.pts[0]))   # where the start/finish line crosses the pit lane: a lap through the pits is closed there (the line runs across both)
-        self.pit_line = pit.cum[i] if math.dist(pit.pts[i], fast.pts[0]) < LINE_M else None
+        if math.dist(pit.pts[i], fast.pts[0]) < LINE_M:
+            self.pit_line = pit.cum[i]
+        elif self.entry > self.exit:   # the pit lane replaces the stretch of track that holds the line, but its own points are far from the first point of the fast line (the .ai starts wherever it likes): the line is where the same share of the bypassed stretch has gone by
+            before = fast.total - self.entry
+            self.pit_line = pit.total * before / (before + self.exit) if before + self.exit > 0 else None
+        else:
+            self.pit_line = None   # (the pit lane does not bypass the line: the fast line's own crossing counts)
         self.up, self.down = PC_UP, PC_DOWN   # km/h per second it may speed up / slow down (a race bot, ops/race_bot.py, drives harder than a pace car)
         self.reset()
 
@@ -157,6 +164,7 @@ class PaceBot:
         self.path, self.s, self.top, self.parked = "pit", self.box, 0.0, True
         self.lap_s = 0.0   # seconds since the last line crossing
         self.laps = 0
+        self.seam, self.seam_left, self._last, self._was = (0.0, 0.0), 0.0, None, "pit"   # the gap left by a change of line, and what is left to close of it
         self.lateral, self.lateral_goal = 0.0, 0.0   # m off the fast line, + = left of the direction of travel (ops/race_bot.py moves over to pass); eased at LATERAL_MPS
 
     def grid(self, slot: int, gap: float = GRID_GAP_M):
@@ -170,6 +178,23 @@ class PaceBot:
 
     def step(self, dt: float, mode: str, kmh: float):
         """Moves by `dt` seconds. Returns the lap time in ms when the line was crossed this step, else None."""
+        before = self.top
+        was = self.path
+        lap = self._step(dt, mode, kmh)
+        self.seam_left = max(0.0, self.seam_left - max(before, self.top) / 3.6 * dt)
+        if mode != "tp" and self.path != was and self._last is not None:   # a car moves between the two lines (pit lane <-> track): it does not jump the gap, it closes it over SEAM_M
+            x, z = self._raw()[0], self._raw()[2]
+            lx, lz, vx, vz = self._last
+            self.seam, self.seam_left = (lx + vx * dt - x, lz + vz * dt - z), SEAM_M
+        raw = self._raw()
+        self._last = (raw[0] + self._seam_at()[0], raw[2] + self._seam_at()[1], raw[4][0], raw[4][2])
+        return lap
+
+    def _seam_at(self):
+        k = self.seam_left / SEAM_M
+        return self.seam[0] * k, self.seam[1] * k
+
+    def _step(self, dt: float, mode: str, kmh: float):
         lead = mode == "lead"
         if mode == "tp":   # panic: in its box at once, parked (what the game's «back to pits» does)
             if not (self.path == "pit" and self.parked):
@@ -240,6 +265,11 @@ class PaceBot:
         return math.atan2(y1 - y0, run) if run > 0.5 else 0.0
 
     def pose(self):
+        x, y, z, yaw, vel, norm = self._raw()
+        dx, dz = self._seam_at()
+        return x + dx, y, z + dz, yaw, vel, norm
+
+    def _raw(self):
         line = self.pit if self.path == "pit" else self.fast
         x, y, z, yaw = line.at(self.s)
         if self.path == "pit" and self.box_offset:   # the lane line is the street: it slides sideways into the box over the last BOX_SLIDE m (ponytail: one offset per track, the box of this car is the middle of the pit line)
