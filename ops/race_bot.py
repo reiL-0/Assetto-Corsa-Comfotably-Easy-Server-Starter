@@ -57,6 +57,7 @@ class RaceState:
         self.raw: dict = {}   # the whole state the hub reads (what a driver's screen shows: the pace car, the hold of the start, the caution...)
         self.free_pass = None   # the car (its slot) the caution gives the free pass to: it passes the pace car on the outside and goes to the back of the line
         self.pace_car_kmh = 0.0
+        self.pace_car_id = None   # the slot of the pace car
         self.pace_lead = False   # the pace car is out leading the field (a formation lap, a caution): nobody passes it unless the director says so
 
     def poll_once(self):
@@ -65,7 +66,7 @@ class RaceState:
                 st = pb.json.loads(r.read())
             self.flag, self.pace_kmh = st.get("flag") or "green", float(st.get("pace_kmh") or 0)
             self.raw, self.pace_lead = st, (st.get("pacecar") or {}).get("mode") == "lead"
-            self.free_pass, self.pace_car_kmh = (st.get("caution") or {}).get("free_pass"), float((st.get("pacecar") or {}).get("kmh") or 0)
+            self.free_pass, self.pace_car_kmh, self.pace_car_id = (st.get("caution") or {}).get("free_pass"), float((st.get("pacecar") or {}).get("kmh") or 0), (st.get("pacecar") or {}).get("car")
         except Exception:   # noqa: BLE001 - the website being out leaves the last flag (a green after a yellow would be the worse mistake)
             pass
 
@@ -293,7 +294,7 @@ class RaceBot:
             return
         if max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 25.0, 50.0, 75.0)) > PASS_MAX_CURV:   # (a driver starts a pass on a straight or in a braking zone, not in the middle of a bend)
             return
-        seen = [(fast_pos_of(o), o) for o in others if o is not self and not (free and isinstance(o, RaceBot))]   # (the free pass car goes past the pace car, a ghost; the cars of the line it queues behind)
+        seen = [(fast_pos_of(o), o) for o in others if o is not self and not (free and getattr(o, "cid", None) != self.state.pace_car_id)]   # (the free pass car goes past the pace car ONLY: the cars of the line, bots or humans, it queues behind)
         for (os_, lat), o in sorted(((q, o) for q, o in seen if q is not None), key=lambda t: (t[0][0] - b.s) % b.fast.total):   # nearest ahead first
             gap = (os_ - b.s) % b.fast.total
             if lat is None:

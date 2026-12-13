@@ -97,18 +97,53 @@ def test_the_free_pass_car_goes_round_the_pace_car_but_queues_behind_the_cars_of
     monkeypatch.setattr(rb, "PASS_MAX_CURV", 1.0)   # (the toy circle is a bend all the way round)
     fast, pit = lines(tmp_path)
     g = gh.Ghost(fast, pit)   # the pace car: seen from outside, a ghost
+    g.cid = 9
     for k in range(3):
         g.see(k * 0.1, *at(fast, 140.0 + 1.0 * k, 0.0))
     me = _free_pass_car(tmp_path)
+    me.state.pace_car_id = 9
     for _ in range(30):
         me.decide_pass([me, g])
     assert me.bot.lateral_goal != 0.0, "it must go out round the pace car"
     slow = rb.RaceBot(t.make(tmp_path), 120.0)   # a car of the line, another bot
     slow.bot.path, slow.bot.s, slow.bot.top, slow.bot.parked = "fast", 140.0, 40.0, False
     me = _free_pass_car(tmp_path)
+    me.state.pace_car_id = 9
     for _ in range(30):
         me.decide_pass([me, slow])
     assert me.bot.lateral_goal == 0.0, "it must not pass the cars of the line"
+    human = gh.Ghost(fast, pit)   # a driver of the line that is not the pace car: it is not passed either
+    human.cid = 7
+    for k in range(3):
+        human.see(k * 0.1, *at(fast, 140.0 + 1.0 * k, 0.0))
+    me = _free_pass_car(tmp_path)
+    me.state.pace_car_id = 9
+    for _ in range(30):
+        me.decide_pass([me, human])
+    assert me.bot.lateral_goal == 0.0, "nor a human of the line"
     me.state.free_pass = None   # no free pass: nobody passes under the yellow either
     me.decide_pass([me, g])
     assert me.bot.lateral_goal == 0.0
+
+
+def test_a_burst_of_packets_or_a_jump_is_not_a_speed(tmp_path):
+    fast, pit = lines(tmp_path)
+    g = gh.Ghost(fast, pit)
+    g.see(0.0, *at(fast, 300.0, 0.0))
+    g.see(0.1, *at(fast, 303.0, 0.0))   # 30 m/s = 108 km/h: the first speed is taken as it is
+    assert abs(g.kmh - 108.0) < 2.0, g.kmh
+    g.see(0.1001, *at(fast, 303.5, 0.0))   # 0.1 ms later: a burst, no speed
+    assert abs(g.kmh - 108.0) < 2.0, g.kmh
+    g.see(0.2, *at(fast, 100.0, 0.0))   # a jump (back to the pits): not a speed either
+    assert abs(g.kmh - 108.0) < 2.0, g.kmh
+
+
+def test_one_driver_that_hears_nothing_does_not_blind_the_field_and_a_gone_car_is_not_made_again(tmp_path):
+    fast, pit = lines(tmp_path)
+    deaf, hears = fc.FakeDriver("x", 1, guid=1, name="a"), fc.FakeDriver("x", 1, guid=2, name="b")
+    deaf.session_id, hears.session_id = 1, 2
+    hears.others[9] = (100.0, *at(fast, 200.0, 0.0))
+    hears.others[8] = (90.0, *at(fast, 250.0, 0.0))   # last heard 10 s ago
+    seen = {}
+    live = gh.update(seen, [deaf, hears], fast, pit, 100.5)
+    assert [g.cid for g in live] == [9] and list(seen) == [9], "the first driver hears nothing; the second hears the pace car; the one not heard for 10 s is not made"
