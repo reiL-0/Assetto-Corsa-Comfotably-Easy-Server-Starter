@@ -27,6 +27,7 @@ STAGES_PENDING = "stages.pending"   # the same, while the race is on (the manage
 STAGES_SUFFIX = ".stages"   # <result file name without .json>.stages: the order at the end of every stage of a NASCAR race, {"stages": [{"stage": n, "order": [steam ids]}]} (app/racecontrol.py)
 FINISH_SUFFIX = ".finish"   # <unix time>.finish, written by the manager at the chequered flag of a NASCAR race (app/racecontrol.py): {"at": unix time, "laps": laps of the winner}
 
+CONTACTS_SUFFIX = ".contacts"   # <result file name without .json>.contacts: {steam id: [contacts with another car, contacts with the wall]} of that session (app/racecontrol.py claim_contacts)
 PACE_SUFFIX = ".pace"   # <result file name without .json>.pace: JSON list of the Steam IDs the panel had as pace car during that session (app/racecontrol.py claim_pace)
 
 
@@ -62,6 +63,15 @@ def claim_orphan(d: Path) -> None:
         if not p.with_suffix(STAGES_SUFFIX).exists():
             os.replace(d / STAGES_PENDING, p.with_suffix(STAGES_SUFFIX))
         return
+
+
+def read_contacts(path: Path) -> dict[str, dict[str, int]]:
+    """The contacts of each driver in this result ({} = none recorded, e.g. the manager was down): {steam id: {"car": n, "wall": n}}. Only a count; whose fault it was is for the stewards."""
+    try:
+        raw = json.loads(path.with_suffix(CONTACTS_SUFFIX).read_text())
+        return {str(g): {"car": int(v[0]), "wall": int(v[1])} for g, v in raw.items()}
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
+        return {}
 
 
 def read_stages(path: Path) -> list[dict]:
@@ -333,6 +343,7 @@ def parse_result_file(path: Path, guid_fallback: Callable[[], dict[str, str]] | 
         "team": team,
         "laps": laps,
         "stages": read_stages(path) if is_race else [],
+        "contacts": read_contacts(path) if is_race else {},
     }
 
 

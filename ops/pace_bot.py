@@ -33,6 +33,8 @@ import urllib.request
 from pathlib import Path
 
 PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may speed up / slow down, and the speed it comes into the pits at
+PC_A_LAT = 9.0   # m/s2 (about 0.9 g): the sideways acceleration a PACE CAR asks of any car that may follow it (a road car as much as a prototype): the corner speed it keeps whatever the manager's pace says
+CORNER_SAMPLE_M = 2.0
 BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
 LATERAL_MPS = 1.2   # m/s a car moves sideways to pass or to let by (a lane change over ~2 s)
@@ -118,6 +120,19 @@ def find_ai(content: str, track: str, config: str = "", lines: str = "") -> Path
 
 GRID_GAP_M = 12.0     # metres between two grid slots
 GRID_JOIN_S = 30.0    # a race whose rolling start begins this soon after the session: the pace car leads it from its grid slot (the pole the manager gave it), not from its box
+
+
+def corner_profile(line, a_lat: float = PC_A_LAT, a_brake: float = PC_DOWN / 3.6 * 0.9, sample_m: float = CORNER_SAMPLE_M) -> list:
+    """km/h the line allows every `sample_m` m for a car that corners at `a_lat` m/s2 and may slow down at `a_brake` m/s2 (a little under what it can really do: it starts to brake before the corner and
+    arrives at its speed): sqrt(a_lat / curvature), then braked back from every corner over two laps. A pace car that drove the manager's pace through a chicane was the bug this fixes."""
+    n = max(2, int(line.total / sample_m))
+    ds = line.total / n
+    v = [math.sqrt(a_lat / max(abs(line.curvature(i * ds + ds / 2)), 1e-4)) for i in range(n)]
+    for _ in range(2):
+        for i in range(n * 2 - 1, -1, -1):
+            j = i % n
+            v[j] = min(v[j], math.sqrt(v[(j + 1) % n] ** 2 + 2 * a_brake * ds))
+    return [x * 3.6 for x in v]
 
 
 class PaceBot:
@@ -207,6 +222,15 @@ class PaceBot:
         raw = self._raw()
         self._last = (raw[0] + self._seam_at()[0], raw[2] + self._seam_at()[1], raw[4][0], raw[4][2])
         return lap
+
+    def corner_cap(self) -> float:
+        """The speed this car may carry here on the track (km/h): what the corner ahead allows, braking included. Only the pace car asks for it; a race bot has its own, from its own grip."""
+        cap = getattr(self, "_cap", None)
+        if cap is None or cap[0] is not self.fast:
+            cap = self._cap = (self.fast, corner_profile(self.fast))
+        v, n = cap[1], len(cap[1])
+        i = int(self.s / self.fast.total * n)
+        return min(v[i % n], v[(i + 1) % n])
 
     def _seam_at(self):
         k = self.seam_left / SEAM_M
@@ -379,6 +403,8 @@ def drive(d, bot: PaceBot, link: Link):
         mode, kmh = link.cmd
         if leads_from_grid(bot, mode, d.session_type, since, now, d.grid_slot):   # a rolling start: the game had put the pace car on its grid slot (the manager gave it the pole) -- leading from the box, the field crossed the line before it and the formation was over in 20 s (staging, 2026-11-30)
             bot.grid(d.grid_slot)
+        if mode == "lead" and bot.path == "fast":
+            kmh = min(kmh, bot.corner_cap())   # (the corner speed of a pace car: the manager's pace is for the straights)
         lap = bot.step(dt, mode, kmh)
         x, y, z, yaw, vel, norm = bot.pose()
         d.set_speed(bot.top)

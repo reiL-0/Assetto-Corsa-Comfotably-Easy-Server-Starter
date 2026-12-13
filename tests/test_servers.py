@@ -99,3 +99,30 @@ def test_stop_refused_between_the_flag_and_the_saved_result(tmp_path):
     assert unsaved_race_finish(tmp_path, now)                       # a broken/future marker does not hide the real one...
     (tmp_path / "1.finish").unlink()
     assert not unsaved_race_finish(tmp_path, now)                   # ...nor blocks by itself
+
+
+def test_names_and_config_text_that_could_break_a_path_or_an_ini_are_refused():
+    import pytest
+    from pydantic import ValidationError
+    from app.schemas.servers import EntryIn, ServerIn
+    for bad in ("'Mi carrera", "a/b", "a\\b", "x\nNAME=hack", "a;b", "`cmd`", "$(x)", ".hidden", 'q"q', "a<b>"):
+        with pytest.raises(ValidationError):
+            ServerIn(name=bad)
+    with pytest.raises(ValidationError):
+        ServerIn(name="ok", config={"SERVER": {"NAME": "'x"}})
+    with pytest.raises(ValidationError):
+        ServerIn(name="ok", config={"SERVER": {"PASSWORD": "a\nADMIN_PASSWORD=1"}})
+    with pytest.raises(ValidationError):
+        EntryIn(model="m", driver_name="ev'il")
+    for bad in ("Copa:1", "Carrera.", "NUL", "aux.cup", "Аdmin", "x\u202eevil", "a\u2028b", "ab" * 41):   # a colon, a trailing dot, device names, Cyrillic, bidi/line separators, too long
+        with pytest.raises(ValidationError):
+            ServerIn(name=bad)
+    with pytest.raises(ValidationError):
+        ServerIn(name="ok", config={"SERVER": {"TRACK": "../../etc"}})
+    with pytest.raises(ValidationError):
+        ServerIn(name="ok", config={"SERVER": {"CARS": "ok_car;../x"}})
+    with pytest.raises(ValidationError):
+        ServerIn(name="ok", config={"SERVER": {"A=B;x": "1"}})
+    ServerIn(name="ok", config={"SERVER": {"TRACK": "csp/3898/../imola", "CARS": "a;b_c", "NAME": "Ok 1"}})   # what the manager itself stores is accepted
+    for good in ("Carrera 1", "OPR GP #3 (Imola) - R1", "Ñandú Racing", "Race_2.0, test!"):
+        ServerIn(name=good)

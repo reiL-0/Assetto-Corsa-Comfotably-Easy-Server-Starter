@@ -28,11 +28,15 @@ fc = pb.fc
 A_LAT, A_BRAKE, A_UP = 18.0, 8.0, 6.0   # m/s²: grip in a corner, braking and acceleration a driver uses (a road car on slicks would do more; this is a comfortable race pace)
 GAP_MIN, GAP_FAR = 12.0, 260.0          # m: the gap it keeps to the car in front, and the distance at which it starts to care (a car at rest ahead needs ~190 m to brake from 200 km/h)
 SAMPLE_M = 2.0   # m between the samples of the speed profile: a bend narrower than the 6 m window of its curvature must not fall between two samples (london_redux: 5 m let a 82 km/h hairpin through at 107)
-SIDE_M = 1.8             # m: cars further apart than this sideways do not block each other (it can pass in the gap beside)
+SIDE_M = 2.2             # m: cars further apart than this sideways do not block each other (it can pass in the gap beside)
 PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead and at least PASS_DV km/h slower; it comes back once the car is behind
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
 PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
+OBSTACLE_KMH = 25.0   # a car slower than this is an obstacle: it may be passed under a yellow / VSC / FCY
+A_EMERG, TTC_EMERG_S = 13.0, 2.0   # m/s²: what a car brakes at when it must (1.3 g), and the time to reach the car in front below which it does
+CHOP_S = 1.5   # s of closing speed it leaves to a car coming up from behind before it moves over in front of it
+LEVEL_M = 3.0   # m of height from which another car is on another level (bridge / tunnel)
 NOSE_M, NOSE_SIDE_M = 8.0, 2.3   # a car this close ahead of the nose and this near the line of travel makes it slow down below that car's speed
 RELEASE_S = 5.0   # ... or this many seconds away at its speed
 RELEASE_M = 30.0   # m: a car coming down the pit lane this close before a box has the right of way over the one that wants to leave it
@@ -118,6 +122,8 @@ class RaceBot:
         bot.slide = RACE_SLIDE_M   # (cars of the pit lane park 6 m apart: it must not be sideways before it passes the box of the one in front)
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
         self.pits = 0
+        self.emergency = False
+        self.brake_k = 1.0   # how hard this driver brakes against the standard (a test of a car that brakes twice as hard as the others expect)
 
     def start_race(self, wait_s: float, grid_slot: int | None = None):
         """A standing start: back on its grid place, the brake held until `wait_s` s (the countdown the server runs, the lights) plus its reaction minus what it anticipates."""
@@ -141,6 +147,7 @@ class RaceBot:
         b = self.bot
         i, n = int(b.s / b.fast.total * len(self.limit)), len(self.limit)
         v = min(self.pace, self.limit[i % n], self.limit[(i + 1) % n]) if b.path == "fast" else pb.PIT_KMH   # (the next sample too: the one it is in may be above what the next corner needs)
+        self.emergency = False
         st = self.state
         flag = st.flag
         if b.path == "fast" and flag in ("vsc", "fcy"):
@@ -151,11 +158,13 @@ class RaceBot:
             to_exit = b.merge_s - b.s   # (it waits where the lane joins the track's width, not at its very end: from there it would be a stopped car on the racing line)
             if to_exit < EXIT_WATCH_M and any(0 < (b.exit - o.bot.s) % b.fast.total < EXIT_GAP_S * max(o.kmh, 60.0) / 3.6 + 30.0 for o in others if o is not self and o.bot.path == "fast"):
                 v = min(v, math.sqrt(2 * A_BRAKE * max(0.0, to_exit - 4.0)) * 3.6)   # (it brakes to stand 4 m short of the exit)
-        bx, _, bz, byaw, *_ = b.pose()
+        bx, by, bz, byaw, *_ = b.pose()
         for o in others:   # the last word is the real distance: a car close ahead of the nose, whatever lane or line each one thinks it is on, is slowed down for (it is what stops the cases the bookkeeping above does not see)
             if o is self or (o.bot.parked and o.bot.in_pit):
                 continue
-            ox, _, oz, *_ = o.bot.pose()
+            ox, oy, oz, *_ = o.bot.pose()
+            if abs(oy - by) > LEVEL_M:
+                continue   # (a car on the bridge above or the tunnel below is no car ahead: a track that crosses itself, Suzuka, Chicago)
             dx, dz = ox - bx, oz - bz
             ahead, side = dx * math.sin(byaw) + dz * math.cos(byaw), abs(dx * math.cos(byaw) - dz * math.sin(byaw))
             if 0.0 < ahead < NOSE_M and side < NOSE_SIDE_M:
@@ -176,6 +185,8 @@ class RaceBot:
             if b.path == "fast" and min(abs(olat - b.lateral), abs(olat - b.lateral_goal)) > SIDE_M:
                 continue   # (it is passing in the gap beside that car, and it is not on its way into that car's lane: it does not queue behind it, not even once it is alongside)
             if 0 < gap < GAP_FAR:   # (a car just ahead; one that is behind is no business of ours)
+                if b.path == "fast" and self.kmh > o.kmh and gap / max((self.kmh - o.kmh) / 3.6, 0.1) < TTC_EMERG_S:
+                    self.emergency = True   # (it closes on that car faster than the normal braking can take care of: a driver brakes as hard as the car allows)
                 free = max(0.0, gap - GAP_MIN)   # the speed from which it can still brake to the other's speed within the free gap (and to a stop beside it if it is at rest)
                 v = min(v, math.sqrt((o.kmh / 3.6) ** 2 + 2 * A_BRAKE * free) * 3.6 if free else o.kmh * 0.9)
         return v
@@ -193,7 +204,10 @@ class RaceBot:
                 if abs(gap) < JOIN_M * 1.5:
                     return True   # (a pit car on the track fills it: no lane is free beside it)
                 continue
-            if abs(gap) < JOIN_M * 1.5 and (abs(lat - side) < SIDE_M or abs(o.bot.lateral_goal - side) < SIDE_M):
+            if gap < 0 and getattr(o, "_passing", None) is self and abs(o.bot.lateral_goal - side) < SIDE_M:
+                return True   # (that car is passing US on that side, from however far behind: we do not swing over into the lane it has chosen)
+            reach = JOIN_M * 1.5 + (max(0.0, (o.kmh - self.kmh) / 3.6) * CHOP_S if gap < 0 else 0.0)   # (a car coming up from behind fast needs more room than 18 m: the bot must not cut in front of it)
+            if -reach < gap < JOIN_M * 1.5 and (abs(lat - side) < SIDE_M or abs(o.bot.lateral_goal - side) < SIDE_M):
                 return True
         return False
 
@@ -209,10 +223,29 @@ class RaceBot:
         b = self.bot
         return any(o is not self and o.bot.path == "pit" and not o.bot.parked and -4.0 < b.box - o.bot.s < max(RELEASE_M, o.kmh / 3.6 * RELEASE_S) for o in others)
 
+    def _obstacle_ahead(self, others) -> bool:
+        """Is the nearest car ahead on our line one that is stopped or crawling (it is in the way, whatever the flag)?"""
+        b = self.bot
+        best = None
+        for o in others:
+            pos = None if o is self else fast_pos_of(o)
+            if pos is None or pos[1] is None or abs(pos[1] - b.lateral) >= SIDE_M:
+                continue
+            gap = (pos[0] - b.s) % b.fast.total
+            if 0 < gap < PASS_M * 3 and (best is None or gap < best[0]):
+                best = (gap, o)
+        return best is not None and best[1].kmh < OBSTACLE_KMH
+
     def decide_pass(self, others):
         """Moves over to the side when a clearly slower car is just ahead (never under a yellow, a VSC/FCY or in the pit lane) and back to the line once it is behind."""
         b = self.bot
-        if b.path != "fast" or self.want_pit or self.state.flag in ("yellow", "vsc", "fcy", "checkered"):   # (nor on its way into the pits: it would be sideways at the entry)
+        flag = self.state.flag
+        neutral = flag in ("yellow", "vsc", "fcy")   # (no passing... except round a car that is stopped or crawling: the steward's judge does not count that as a pass either, and a field that waits behind it until the green is a race that never moves)
+        if neutral and not (self._passing is not None and self._passing.kmh < OBSTACLE_KMH) and not self._obstacle_ahead(others):
+            neutral_block = True
+        else:
+            neutral_block = False
+        if b.path != "fast" or self.want_pit or flag == "checkered" or neutral_block:   # (nor on its way into the pits: it would be sideways at the entry)
             self._passing = None
             if b.path == "fast":
                 self._back_to_line(others)
@@ -254,6 +287,8 @@ class RaceBot:
             if gap == 0 or abs(lat - b.lateral) >= SIDE_M:
                 continue   # (a car beside us, or in another lane, is not in our way: the next one may be)
             closing = max(0.0, (self.kmh - o.kmh) / 3.6)
+            if neutral and o.kmh >= OBSTACLE_KMH:
+                return
             if 0 < gap < PASS_M + closing * 1.5 and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV:   # (the faster the closing, the sooner it must start moving over)
                 side = PASS_SIDE if lat + o.bot.lateral_goal <= 0 else -PASS_SIDE   # (where that car is going: it may be moving over to pass somebody)   # (the opposite of where that car is; left by default)
                 if self._lane_busy(side, others):
@@ -283,7 +318,9 @@ class RaceBot:
             return b.step(dt, "wait", 0.0)
         self.decide_pass(others)
         mode = "in" if self.want_pit else "lead"
-        return b.step(dt, mode, max(0.1, self.target(others)))   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
+        goal = max(0.1, self.target(others))
+        b.down = (A_EMERG if self.emergency else A_BRAKE) * self.brake_k * 3.6   # (the comfortable braking of the pace, the hard one only when the gap to the car in front is closing too fast)
+        return b.step(dt, mode, goal)   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
 
 
 def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event, wait_s: float = 30.0):

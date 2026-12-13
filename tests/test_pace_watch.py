@@ -96,3 +96,92 @@ def test_a_car_whose_hub_went_silent_before_the_deployment_is_not_punished_by_th
     monkeypatch.setattr(rc.pacedelta, "step", lambda *a, **k: [{"car": c, "generation": 0, "level": 1, "speed_kmh": 90} for c in (4, 5, 6)])
     found = rc.pace_tick({}, {}, 0.0, 130.0)
     assert sorted(d["car"] for d in found) == [5, 6], "the blind one is logged, not punished"
+
+
+def test_a_drive_through_pass_takes_the_penalty_out_of_the_list_and_a_stop_does_not():
+    rc = live_rc.RaceControl({"session_type": 3})
+    rc.add_penalty(4, 3); rc.add_penalty(5, 3)
+    t0 = rc.clock.time()
+    rc.report_pit(4, True, now=t0 + 5, kmh=60.0); rc.report_pit(4, False, now=t0 + 15)   # a drive-through pass
+    assert [p["car_id"] for p in rc.penalties] == [5], "served: gone, the other car's stays"
+    rc.add_penalty(4, 2)   # a new one for the same car can be issued again
+    t1 = rc.clock.time()
+    rc.report_pit(4, True, now=t1 + 5, kmh=0.0); rc._visit_stopped.add(4); rc.report_pit(4, False, now=t1 + 30)   # a visit with a stop serves no drive-through
+    assert 4 in [p["car_id"] for p in rc.penalties]
+
+
+def test_the_pace_car_state_carries_its_pit_box_on_the_ground(tmp_path, monkeypatch):
+    import json
+    from app import pitentry
+    from app.live import racecontrol as m
+    f = tmp_path / "boxes.json"
+    f.write_text(json.dumps({"9": [10.0, 1.0, -20.5], "3": [1.0, 0.0, 2.0]}))
+    monkeypatch.setattr(pitentry, "boxes_path", lambda track, config: f)
+    m._box_cache.clear()
+    rc = m.RaceControl({"session_type": 3, "track": "imola", "track_config": ""})
+    rc.pace_car, rc.pace_out = 9, True
+    assert rc.pace_car_state()["box"] == [10.0, -20.5]
+    rc.pace_car = 7
+    assert "box" not in rc.pace_car_state(), "an unknown slot has no box: the hub keeps its time fallback"
+    m._box_cache.clear()
+
+
+def test_a_car_that_leaves_takes_its_drive_through_and_stop_and_go_with_it_but_the_debt_stays():
+    rc = live_rc.RaceControl({"session_type": 3})
+    rc.add_penalty(4, 3); rc.add_penalty(5, 3)
+    rc.dt_open[("s", "x", "g4", 1)] = (4, rc.clock.time()); rc.flag_dt_open[("s", "x", "g4", "blue", 1)] = (4, rc.clock.time()); rc.dt_open[("s", "x", "g5", 1)] = (5, rc.clock.time())
+    rc.add_stopgo(4, 10)
+    served_before = (set(live_rc._flag_served), set(live_rc._cut_served))
+    rc.drop_red(4)   # the connection closed
+    assert [p["car_id"] for p in rc.penalties] == [5]
+    assert [c for c, _ in rc.dt_open.values()] == [5] and not rc.flag_dt_open and 4 not in rc.stopgos
+    assert (set(live_rc._flag_served), set(live_rc._cut_served)) == served_before, "what he owed is NOT marked served: it stays due and is charged as time"
+    t = rc.clock.time()
+    rc.report_pit(4, True, now=t + 5, kmh=60.0); rc.report_pit(4, False, now=t + 15)   # the next driver of slot 4 passes through the pits
+    assert (set(live_rc._flag_served), set(live_rc._cut_served)) == served_before, "and his pit pass serves nothing of the one before"
+
+
+def test_a_truncated_server_log_is_read_again_from_its_start(tmp_path):
+    from app import supervisor
+    inst = supervisor.Instance.__new__(supervisor.Instance)
+    log = tmp_path / "server.log"
+    log.write_text("one\ntwo\nthree\n")
+    inst.cwd, inst._log_pos, inst._live_from, inst._log_ino = tmp_path, 14, 14, 0
+    inst.log, inst.server_id = [], 0
+    log.write_text("new\n")   # the acServer restarted and wrote a shorter file
+    try:
+        inst._tail()
+    except AttributeError:
+        pass   # (collaborators that a bare instance lacks: only the position matters here)
+    assert inst._log_pos == 4
+
+
+def test_the_listing_times_of_penalties_do_not_outlive_the_penalties():
+    from app.live.racecontrol import RaceControl
+    rc = RaceControl({"session_type": 3})
+    a, b, c = rc.add_penalty(1, 1), rc.add_penalty(2, 1), rc.add_penalty(3, 1)
+    rc.clear_penalty(a["id"])
+    rc.drop_red(2)
+    rc.report_pit(3, True, now=rc.clock.time() + 5)
+    rc.report_pit(3, False, now=rc.clock.time() + 9)
+    assert not rc.penalties and not rc._pen_at
+
+
+def test_a_new_server_log_longer_than_the_old_position_is_read_from_its_start(tmp_path):
+    from app import supervisor
+    inst = supervisor.Instance.__new__(supervisor.Instance)
+    log = tmp_path / "server.log"
+    log.write_text("one\n")
+    inst.cwd, inst._log_pos, inst._live_from, inst._log_ino = tmp_path, 4, 4, 0
+    inst.log, inst.server_id = [], 0
+    try:
+        inst._tail()   # (first look: it learns the inode)
+    except AttributeError:
+        pass
+    log.unlink()
+    log.write_text("a much longer new log\nwith two lines\n")   # a new file under the same name, already past the old position
+    try:
+        inst._tail()
+    except AttributeError:
+        pass
+    assert inst.log[:1] == ["a much longer new log"], "read from the first line of the new file, not from the middle of it"

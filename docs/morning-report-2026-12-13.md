@@ -1,0 +1,56 @@
+# Informe de la noche 2026-12-12 → 13 (para leer al despertar)
+
+**Regla que seguí desde que te fuiste a dormir:** sin commits y sin comandos que pidan autorización. Todo lo de la segunda mitad de la noche está **sin confirmar (commit)** en los worktrees; la primera mitad sí está en commits de `feat/vdriver` y `feat/pacepark`. Nada se ha subido, desplegado ni tocado en `main`.
+
+## Dónde está cada cosa
+| Worktree / rama | Estado | Qué lleva |
+|---|---|---|
+| `wt-mgr-vdriver` · `feat/vdriver` | commits + **cambios sin confirmar** | bots, parche de cajas (`clients/hlh_pitbox`), velocidad de contacto, hub ciego, planes y documentos; **sin confirmar:** DT servido sale del libro, limpieza al desconectarse, validación de nombres, caja del pace car en el estado, tests nuevos |
+| `wt-web-pacepark` · `feat/pacepark` | commits + **cambios sin confirmar** | hub sin penalización nativa, sin enlace, pace car 8/10; **sin confirmar:** «SANCIÓN CERRADA», aparcado por coordenadas |
+| `wt-mgr-acmetrics` · `fix/anticheat-metrics-value` | 1 commit | arreglo de `value='ai'` |
+
+Para confirmar lo pendiente: `git add -A && git commit` en cada worktree (el hook pedirá confirmación por no haber `qa_review` reciente; Gemini hizo la revisión, Codex está cancelado).
+
+## Qué se encontró y se arregló (con test)
+1. **Drive-through servido que nunca salía del libro** (`RaceControl.penalties`): el panel lo veía abierto y bloqueaba cualquier DT nuevo a ese coche toda la sesión. Arreglado en `_close_visit`.
+2. **Coche que se desconecta con DT/stop&go abierto:** el siguiente piloto del slot lo veía y su paso por boxes lo daba por cumplido. Ahora se retiran de las listas; la deuda queda y se cobra como tiempo (`unserved_s`). *Decisión tuya: quien se desconecta lo paga en tiempo.*
+3. **Velocidad de contacto falsa** («tocó a X a 21 km/h»): ahora es la velocidad de cierre calculada con las trayectorias de ambos; sin datos, sin número. (Ya en commit.)
+4. **Neutralización sin enlace:** el hub mantiene la última bandera («SIN ENLACE»), retiene los reportes de cortes y el pace car entra a boxes tras 45 s; el manager no castiga por VSC/FCY a un coche cuyo hub se calló antes del despliegue. (Ya en commit.)
+5. **Nombres y seguridad (tu apóstrofe):** validación estricta de nombres (servidor, sesión, clase, equipo, piloto configurado), de texto hacia INI (sin saltos de línea ni invisibles), de claves/secciones y de rutas (`track`, `track_config`, `cars`, `model` = una carpeta). Gemini revisó (5 de 6 hallazgos reales).
+6. **Hub sin penalización nativa:** el drive-through solo se anuncia; la validación de que se cumple y el cobro son del manager.
+7. **Pace car:** rampa 8/10 km/h·s y aparcado por coordenadas de su caja.
+
+## Qué NO se pudo / no se hizo
+- Nada se probó con **clientes reales** ni en **staging** (solo local con simulador y bots).
+- Parche de cajas: solo probado con memoria falsa y mutaciones; falta cliente real con CSP 0.3.1.
+- Los nombres de **eventos/ligas se crean en el repo web**: no lo toqué; el manager los rechazará con 422 si traen símbolos, conviene validarlos también al crearlos allí.
+- Escape HTML de nombres de piloto en el panel web (viene de Steam): no verificado.
+- `tests/test_session_sequence.py` falla en la suite completa y pasa aislado (dependencia de orden/carga; ya conocido).
+- Matriz E2E larga y pasada contra staging con clientes falsos: pendientes.
+
+## Decisiones que necesito de ti
+1. En sesión **manual**, ¿los segundos de los cortes y del DT no cumplido se suman al resultado de la carrera? (hoy esa escalera es solo en vivo)
+2. ¿Bien que quien se desconecta con un DT pendiente lo pague en tiempo (sin esperar su reconexión)?
+3. Nombres antiguos con símbolos (`O'Connor`, `[EU] GT3`…): ya no se podrán guardar hasta renombrarlos. ¿Hacemos una migración que los limpie?
+4. Bots en carreras reales y culpa de incidentes: ver `docs/v1-closure-plan.md`.
+
+## Actualización de la madrugada (02:50 CDMX, sin commits)
+- **Bots (nota B):** nuevo `ops/adversarial_bots.py <pista>` (7 pruebas en pista real). Arreglos con test: coches en puente/túnel no frenan al de arriba; coche parado bajo amarilla/VSC/FCY se rodea (antes el pelotón esperaba hasta el verde); frenada de emergencia (13 m/s²) si el de delante frena el doble; no se cierra delante de uno que llega rápido; **dos bots que adelantan a la vez ya no se cruzan**. Cola de 6-8 bots en boxes: sin bloqueos.
+- **Contactos por piloto en el resultado:** `<resultado>.contacts` + campo `contacts` en el parseo (conteo, no sanción).
+- **Robustez:** log truncado/reemplazado (inodo), buffer UDP 4 MB, `_pen_at` sin fuga; watchdog con chequeo de pérdidas UDP.
+- **Nombres:** `ops/check_legacy_names.py <db-copia>` lista lo ya guardado que ya no se podrá guardar (`O'Connor`, `[ESP]`…). **Decisión tuya:** ¿permitir `[ ]` en nombres de equipo?
+- Fuzz sin fallos: RaceControl (500×400), resistencia (3000 tableros), parser ACSP (40 000 paquetes).
+- Cron de reanudación activo (`:17` y `:47`): sigue la auditoría sola mientras haya cuota.
+
+## Actualización (04:33)
+- **Reinicio del manager:** la bandera del director (amarilla/VSC/FCY) se repone sola si es de la misma sesión y tiene <3 min (`rc_flag.json`; 4 tests con mutaciones). Los DT vivos NO se persisten (decisión razonada: su deuda ya está grabada al emitirlos, el piloto pagaría los segundos, no queda libre).
+- **Bots:** `SIDE_M` 1.8→2.2 (era menor que el ancho del coche); medición con cajas orientadas (`race_sim.overlap`). Solape en boxes: era un artefacto del ejercicio (todos en el mismo cajón), cerrado.
+- **Ops:** `check_udp` ya no avisa por un solo datagrama; `check_legacy_names` robusto (JSON roto, sugerencias vacías → MANUAL).
+- Suite completa (sin `test_schedule`, inestable de antes): 100 %, 0 fallos en las pasadas 4, 5 y 6. Todo sin commit.
+
+## Actualización (mañana): pruebas con pilotos falsos de TODAS las opciones
+- `tests/test_option_matrix.py` (~110 casos): cada opción de «montar carrera» y de «reglas del servidor» se aplica con el `/apply` real, el acServer real del simulador arranca con esos archivos, entran 3 pilotos falsos y dan vueltas; falla si el servidor muere, rechaza a alguien o escribe errores.
+- `tests/test_rules_matrix.py`: barrido de TODA regla (detectores 148 variantes, neutralización 53, 5 presets, listas): 200 o 422 con motivo, nunca 500, y un RaceControl con esas reglas sobrevive a 160 eventos aleatorios.
+- **Fallos reales corregidos:** clima que impedía arrancar acServer (viento >40, ambiente+variación >45, pista >75) también en la config cruda (nan/inf/texto/claves duplicadas/`CAR_i` sin validar, hallazgos de Gemini); pickup apagado sin Steam IDs (nadie podía entrar).
+- Suite completa 10: 0 fallos. Sin commit. No cubierto: hub CSP, pitbox y pace car en cliente real; flujos largos del manager con servidor vivo; staging (exige commit).
+

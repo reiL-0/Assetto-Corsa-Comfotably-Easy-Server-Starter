@@ -26,7 +26,7 @@ from app.auth import CurrentUser
 from app.championship import _get, get_open, score
 from app.db import SessionDep
 from app.leaguelock import serialized
-from app.results import PACE_SUFFIX, STAGES_SUFFIX, read_stages
+from app.results import CONTACTS_SUFFIX, PACE_SUFFIX, STAGES_SUFFIX, read_stages
 from app.rulebook import effective
 from app.models import Championship, ChampionshipArchive, ChampionshipEvent, LeagueMember, Notice, Penalty, ResultClose, _now
 from app.servers import result_path
@@ -129,6 +129,7 @@ def archive(championship_id: int, body: ArchiveIn, sess: SessionDep, user: Curre
             path.unlink(missing_ok=True)
             path.with_suffix(STAGES_SUFFIX).unlink(missing_ok=True)
             path.with_suffix(PACE_SUFFIX).unlink(missing_ok=True)
+            path.with_suffix(CONTACTS_SUFFIX).unlink(missing_ok=True)
             path.with_suffix(".lapcredit").unlink(missing_ok=True)
             deleted += 1
         except OSError as e:

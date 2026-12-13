@@ -318,6 +318,8 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
         raise ServerError(400, "a Steam ID appears in more than one entry")
     if body.locked and not guids:
         raise ServerError(400, "a locked entry list needs at least one entry with a Steam ID (nobody could join)")
+    if not body.pickup and not guids:   # (measured on the real acServer: without pickup mode a driver the entry list does not name gets «LOOKING INTO DRIVERS» and a closed connection)
+        raise ServerError(400, "without pickup mode every driver must be named in the entry list: give at least one entry a Steam ID (nobody could join)")
     inst = supervisor.get(s.id)
     old_snapshot = (s.session or {}).get("rulebook_snapshot")
     new_snapshot = body.rulebook_snapshot.model_dump() if body.rulebook_snapshot else None

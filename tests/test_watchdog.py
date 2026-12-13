@@ -32,9 +32,10 @@ def test_checks_are_isolated(watchdog, monkeypatch):
 
     monkeypatch.setattr(watchdog, "check_disk", inaccessible)
     monkeypatch.setattr(watchdog, "check_fds", lambda *args: None)
+    monkeypatch.setattr(watchdog, "check_udp", lambda *args: None)
     results = watchdog.run_checks({"WATCHDOG_URLS": "site=http://example.test"}, 100)
     assert results == {"manager": "HTTP 502", "backup": "backup failed",
-                       "disk": "no se pudo comprobar disk: PermissionError: denied", "site": None, "fds": None}
+                       "disk": "no se pudo comprobar disk: PermissionError: denied", "site": None, "fds": None, "udp": None}
     monkeypatch.setattr(watchdog, "check_backup", inaccessible)
     assert "PermissionError" in watchdog.run_checks({}, 100)["backup"]
 

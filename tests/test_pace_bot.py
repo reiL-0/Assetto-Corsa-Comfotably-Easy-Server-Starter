@@ -480,3 +480,24 @@ def test_curvature_sign_and_size():
         c = pb.Spline(pts, False).curvature(300.0)
         assert abs(c - sgn * 0.01) < 0.002, (sgn, c)
     assert pb.Spline([(0.0, 0.0, float(i)) for i in range(100)], False).curvature(50.0) == 0.0
+
+
+def test_the_pace_car_slows_for_corners_whatever_the_pace_asks(tmp_path):
+    """A pace car that drove the manager's 100 km/h through a 20 m radius corner (an F1 takes a chicane at 70) was the bug: its corner speed comes from the line, braking included."""
+    tight = pb.Spline(arc(20.0, 0, 2 * math.pi * 399 / 400, 400), True)
+    prof = pb.corner_profile(tight)
+    assert max(prof) < 55 and min(prof) > 40, (min(prof), max(prof))   # sqrt(9 * 20) = 13.4 m/s = 48 km/h all round
+    bot = make(tmp_path)   # R = 100 m: sqrt(9 * 100) = 108 km/h
+    bot.path, bot.parked, bot.s = "fast", False, 100.0
+    assert 100 < bot.corner_cap() < 115
+    assert bot.corner_cap() < 200, "a pace of 200 km/h is held to the corner speed"
+    # braking: a straight followed by a tight corner must start slowing BEFORE it, at the rate the car can really slow down
+    pts = [(0.0, 0.0, float(z)) for z in range(0, 600, 2)] + [(20 * (1 - math.cos(a)), 0.0, 600 + 20 * math.sin(a)) for a in [i * 0.1 for i in range(0, 63)]]   # a straight, then a 20 m radius turn that starts along it
+    line = pb.Spline(pts, False)
+    p = pb.corner_profile(line)
+    ds = line.total / int(line.total / pb.CORNER_SAMPLE_M)
+    i_corner = 300 + 8
+    assert p[i_corner] < 55 and p[i_corner - 40] > p[i_corner - 10] > p[i_corner], "it brakes along the way in, not at the corner"
+    a_brake = pb.PC_DOWN / 3.6 * 0.9
+    for a, b in zip(p[:i_corner], p[1:i_corner + 1]):
+        assert (a / 3.6) ** 2 - (b / 3.6) ** 2 <= 2 * a_brake * ds + 1e-6, "never asks for more braking than the car's slowing rate"

@@ -57,6 +57,7 @@ eq(pos(av[2] + O.avatar_pit), { 20, 0, 200 }, 'slot 2 car keeps its own box'); e
 assert(P.take(env, 7)); eq(pos(av[1] + O.avatar_pit), { 70, 0, 700 }, 'slot 7')
 assert(P.take(env, 5)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'my own slot again = my original box')
 assert(P.take(env, 2)); assert(P.restore(env)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'restore')
+local okv, whyv = P.verify(env, 2); assert(okv == false and whyv == 'nothing taken', 'verify after restore: nothing is written any more')
 
 -- 2b. circuit breaker: verify is true while the box is what we wrote, false the moment something else (CSP) rewrites it; it never writes
 env, at, av, pos = fresh(); P.forget()
@@ -64,6 +65,12 @@ assert(P.take(env, 2)); assert(P.verify(env, 2) == true)
 ffi.cast('float*', ffi.cast('uint8_t*', av[1] + O.avatar_pit))[12] = 999   -- somebody else moves it
 local good, why2 = P.verify(env, 2); assert(good == false and why2 == 'changed', tostring(why2))
 eq(pos(av[1] + O.avatar_pit), { 999, 0, 200 }, 'verify must not write')
+
+-- 2c. a box that is not a rotation (a freed object read by mistake) is refused and nothing is written
+env, at, av, pos = fresh(); P.forget()
+ffi.cast('float*', ffi.cast('uint8_t*', av[2] + O.avatar_pit))[0] = 7   -- the X axis of slot 2's box is no unit vector
+local bad, whybad = P.take(env, 2); assert(bad == nil and whybad == 'box invalid', tostring(whybad))
+eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'nothing written for a garbage box')
 
 -- 3. refusals write nothing: unknown slot, another build, two Sims, a pointer on the wrong class
 local before = pos(av[1] + O.avatar_pit)
@@ -95,4 +102,14 @@ eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'half write undone')
 env, at, av, pos = fresh(); P.forget()
 ffi.cast('uint64_t*', ffi.cast('uint8_t*', at.sim + O.sim_cars))[0] = 0x7ffdeadbeef0   -- the vector starts in unmapped memory
 ok, why = P.take(env, 2); assert(not ok and why == 'cars vector' or why:find('car avatar'), tostring(why))
+-- 5. the kill-switch: disabled means nothing is touched, not even read
+env, at, av, pos = fresh(); P.forget()
+local touched = 0
+local plain_read, plain_write = env.read, env.write
+env.read = function(...) touched = touched + 1; return plain_read(...) end
+env.write = function(...) touched = touched + 1; return plain_write(...) end
+P.disabled = true
+ok, why = P.take(env, 2); assert(not ok and why == 'disabled' and touched == 0, tostring(why) .. ' touched ' .. touched)
+P.disabled = false
+ok = P.take(env, 2); assert(ok and touched > 0, 'enabled again: it works')
 print('pitbox ok')

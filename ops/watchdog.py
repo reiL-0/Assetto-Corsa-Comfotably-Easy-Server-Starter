@@ -89,12 +89,32 @@ def check_fds(units, pct, cgroups="/sys/fs/cgroup/system.slice", proc="/proc"):
     return "; ".join(over)[:300] or None
 
 
+def check_udp(snmp, mem, now, window=100):
+    """The kernel dropped UDP datagrams because a socket's receive buffer was full (RcvbufErrors grew since the last run: `window` is shorter than the 2-minute timer, so ONE lost datagram is one failing run and the two-in-a-row rule needs growth in two runs): the ACSP socket may have lost laps, pits or contacts.
+    The counter is the whole machine's, so it is a hint, not proof; `mem` keeps {"n": counter, "at": when it last grew} between runs."""
+    lines = [l.split() for l in Path(snmp).read_text().splitlines() if l.startswith("Udp:")]
+    n = int(dict(zip(lines[0][1:], lines[1][1:]))["RcvbufErrors"])
+    try:
+        last = json.loads(Path(mem).read_text())
+        grew_at = now if n > last["n"] else (0 if n < last["n"] else last["at"])   # (a counter that went down: a reboot, a wrap: learn it again)
+    except (OSError, ValueError, KeyError, TypeError):
+        grew_at = 0   # (first look: it only learns the counter)
+    try:
+        tmp = Path(str(mem) + ".tmp")
+        tmp.write_text(json.dumps({"n": n, "at": grew_at}))
+        os.replace(tmp, mem)
+    except OSError:
+        pass
+    return f"el núcleo perdió datagramas UDP por buffer lleno (RcvbufErrors={n}): el socket de ACSP puede haber perdido vueltas, boxes o contactos" if 0 <= now - grew_at < window else None
+
+
 def run_checks(env, now):
     checks = [
         ("manager", lambda: get(env.get("WATCHDOG_MANAGER", "http://127.0.0.1:8080").rstrip("/") + "/healthz")),
         ("backup", lambda: check_backup(env.get("WATCHDOG_BACKUP_STATUS", "/var/lib/opr-backup/status.json"), now)),
         ("disk", lambda: check_disk(env.get("WATCHDOG_DISK_PATH", "/"), int(env.get("WATCHDOG_DISK_PCT", "85")))),
         ("fds", lambda: check_fds(env.get("WATCHDOG_FD_UNITS", "oprweb,acm"), int(env.get("WATCHDOG_FD_PCT", "50")))),
+        ("udp", lambda: check_udp("/proc/net/snmp", env.get("WATCHDOG_UDP_MEM", "/run/acm-watchdog-udp.json"), now)),
     ]
     for pair in filter(None, (env.get("WATCHDOG_URLS") or "").split(",")):
         name, _, url = pair.partition("=")
@@ -267,6 +287,19 @@ def selftest():
         save_state(f, {})
         assert json.loads(f.read_text()) == {}
         assert check_disk(d, 101) is None and "disco" in check_disk(d, 0)
+        snmp, mem = Path(d) / "snmp", Path(d) / "mem.json"
+        table = lambda n: f"Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 5 0 0 5 {n} 0\n"
+        snmp.write_text(table(3))
+        assert check_udp(snmp, mem, now) is None, "the first look only learns the counter"
+        assert check_udp(snmp, mem, now + 60) is None
+        snmp.write_text(table(9))
+        assert "RcvbufErrors=9" in check_udp(snmp, mem, now + 120), "a drop is reported"
+        assert check_udp(snmp, mem, now + 240) is None, "one lost datagram is one failing run, not two"
+        snmp.write_text(table(12))
+        assert check_udp(snmp, mem, now + 360) is not None
+        snmp.write_text(table(1))
+        assert check_udp(snmp, mem, now + 480) is None, "a counter that went down is learned again"
+        assert check_udp(snmp, mem, now + 400) is None, "a clock that went back does not accuse"
     assert get("http://127.0.0.1:1/") is not None
     print("selftest ok")
 

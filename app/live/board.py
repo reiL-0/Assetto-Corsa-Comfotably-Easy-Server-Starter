@@ -42,6 +42,8 @@ class Driver:
     spline: float = 0.0
     last_cuts: int = 0      # cuts of the last completed lap (the live page strikes it through)
     hits: int = 0           # contacts this session, with a car or the wall
+    hits_car: int = 0       # ... of them, with another car (the end-of-race list of contacts per driver, app/results.py)
+    hits_by: dict = field(default_factory=dict)   # {steam id: [with a car, with the wall]}: who sat in the car AT THE TIME (a shared car of an endurance race has several drivers)
     speed_kmh: float = 0.0  # now (last position packet)
     acsp_guid: str = ""   # the Steam ID acServer reports for this car (on a shared car always the FIRST of its list); `guid` is who really sits in it once his script said so (`claim`)
     verified: bool = True   # False on a shared car until the driver's own script says who he is
@@ -82,7 +84,8 @@ class LiveBoard:
         d.best_splits, d.best_sectors, d.last_splits = [], [], None
         d.top_kmh = 0.0
         d.valid_laps, d.best_valid_ms = None, 0
-        d.last_cuts = d.hits = 0
+        d.last_cuts = d.hits = d.hits_car = 0
+        d.hits_by = {}
 
     def drop_kept(self) -> None:
         """The kept practice does not belong to this session: its drivers go (one already back on track starts from zero)."""
@@ -406,6 +409,9 @@ class LiveBoard:
         for x in (d, other):
             if x:
                 x.hits += 1
+                x.hits_car += 1 if with_car else 0
+                if x.guid:
+                    x.hits_by.setdefault(x.guid, [0, 0])[0 if with_car else 1] += 1
         wp = e.get("world_pos") or [0.0, 0.0, 0.0]
         self.contacts = [c for c in self.contacts if now - c["at"] < CONTACT_KEEP_S][-(CONTACTS_MAX - 1):] + [
             {"at": round(now, 1), "x": wp[0], "z": wp[2], "car": with_car, "name": d.name if d else "", "speed": speed}]

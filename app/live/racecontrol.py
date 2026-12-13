@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import json
 import math
 import statistics
 import threading
@@ -196,6 +197,7 @@ class RaceControl:
         self.audit_revision = None
         self.flag, self.pace_kmh = "green", None
         self.penalties: list[dict] = []
+        self._pen_at: dict[int, float] = {}   # penalty id -> when it was listed (a pit pass that began later serves it)
         self.notices: list[dict] = []   # on-screen messages for the hub ({id, kind, text, to, until}); `to` = a car id, -1 = everybody
         self.stopgos: dict[int, dict] = {}   # car id -> a stop and go the director gave it: {id, need, acc, last, due}; the manager counts, from its own reading of the speed (add_stopgo / _stopgo_step)
         self.stopgo_settled: list[tuple[int, int, bool]] = []   # (LiveDue id, car, served) of the ones that ended; the route turns them into database rows and notices (take_stopgo_settled)
@@ -457,7 +459,12 @@ class RaceControl:
             mode = "tp"
         else:   # only the director deploys it (pace_deploy) or a rolling start; green returns it even without "to go"; a "to go" in a caution it never came out for leaves it waiting
             mode = "in" if self.pace_park or (self.pace_car_in and self.pace_out) else ("lead" if self.pace_out else "wait")
-        return {"car": self.pace_car, "kmh": self.pace_live or self.pace_car_kmh, "mode": mode}
+        out = {"car": self.pace_car, "kmh": self.pace_live or self.pace_car_kmh, "mode": mode}
+        ref = self.session_ref if isinstance(self.session_ref, dict) else {}
+        box = _pace_box(ref.get("track"), ref.get("track_config"), self.pace_car)
+        if box:
+            out["box"] = box   # where its own pit box is on the ground [x, z]: the hub parks it when it gets there (by place, not by time)
+        return out
 
     def start_hold_view(self) -> dict | None:
         """The orderly start for the hubs: {id, row, step_ms}: the rows 0..row may go (a row = two cars of the grid, P1 and P2 are row 0 and are never held); the rest keep their brake. Relative on purpose (no clock of
@@ -1189,6 +1196,7 @@ class RaceControl:
             raise ValueError(f"laps is between 1 and {LAPS_MAX}")
         with _lock:
             p = {"id": next(_penalty_ids), "car_id": car_id, "type": "pits", "laps": laps}
+            self._pen_at[p["id"]] = self.clock.time()   # (kept apart: the list is what the hubs read and what replays compare)
             self.penalties.append(p)
             self._bump()
             return p
@@ -1252,6 +1260,7 @@ class RaceControl:
                     return True
             n = len(self.penalties)
             self.penalties = [p for p in self.penalties if p["id"] != penalty_id]
+            self._pen_at.pop(penalty_id, None)
             if len(self.penalties) != n:
                 self._bump()
             return len(self.penalties) != n
@@ -1261,6 +1270,13 @@ class RaceControl:
     def hub_alive(self, car_id: int, now: float | None = None) -> None:
         """The hub of that car spoke just now."""
         self._hub_seen[car_id] = self.clock.time() if now is None else now
+
+    def restore_view(self) -> dict | None:
+        """What a restarted manager needs to put the director's flag back: {flag, pace_kmh, tolerance_kmh, penalty} for a yellow / VSC / FCY, None for anything else (green, red, the caution machine are not restored)."""
+        with _lock:
+            if self.flag not in ("yellow", *SLOWING) or self.formation or self.nascar is not None or self.caution:
+                return None
+            return {"flag": self.flag, "pace_kmh": self.pace_kmh, "tolerance_kmh": self.tolerance_kmh, "penalty": dict(self.vsc_penalty or {}) or None}
 
     def hub_blind(self, car_id: int, now: float) -> bool:
         """True when the hub of that car went silent BEFORE the neutralization began and has not come back: it could not have shown him the flag, so the VSC/FCY judge must not punish him
@@ -1839,6 +1855,12 @@ class RaceControl:
         self._visit_stopped.discard(car)
         if start is None:
             return
+        served_pen = {p["id"] for p in self.penalties if p["car_id"] == car and start > self._pen_at.get(p["id"], float("inf"))}
+        if not stopped and served_pen:   # the drive-through the director (or a ladder step) listed is served by the pass: it leaves the list, or it would block every later one of this car for the whole session
+            self.penalties = [p for p in self.penalties if p["id"] not in served_pen]
+            for i in served_pen:
+                self._pen_at.pop(i, None)
+            self._bump()
         due = [(book, key) for book in (self.dt_open, self.flag_dt_open, self.drs_dt_open) for key, (c, issued) in book.items() if c == car and start > issued]
         if not due:
             return
@@ -1977,6 +1999,19 @@ class RaceControl:
             self.damage.pop(car, None)   # (the slot may be somebody else's now: the next driver does not inherit the damage of the last one, not for the orange disc nor for a wreck)
             self._pitspeed_at.pop(car, None); self._pitspeed_lap.pop(car, None); self._laps_of.pop(car, None)   # (the slot may be somebody else's now: his first pit-lane offence is not forgiven by the one before)
             self._visit_start.pop(car, None); self._visit_stopped.discard(car)   # (nor does he inherit a pit-lane visit, or a stop in it)
+            # nor a drive-through or a stop and go of the one who left: they are CAR-keyed (what the hubs read, what a pit pass serves), and the next driver of the slot must not see them or serve them for him.
+            # What they owed stays in the due ledgers (keyed by driver): it is NOT marked served, so it is paid as time on the result, like any drive-through nobody served.
+            if any(p["car_id"] == car for p in self.penalties):
+                for p in self.penalties:
+                    if p["car_id"] == car:
+                        self._pen_at.pop(p["id"], None)
+                self.penalties = [p for p in self.penalties if p["car_id"] != car]
+                self._bump()
+            for book in (self.dt_open, self.flag_dt_open, self.drs_dt_open):
+                for key in [k for k, (c, _) in book.items() if c == car]:
+                    del book[key]
+                    self._manual_dt_keys.discard(key)
+            self.stopgos.pop(car, None)
 
     def _disqualify(self, car: int, guid: str, live: bool) -> None:
         """The black flag was not obeyed: the driver is disqualified from the race (a `FlagDue` of kind black; the result turns it into a `dsq` penalty). Only when the black flag is live."""
@@ -2731,6 +2766,49 @@ def acknowledge_neutral_dues(rows: list[dict]) -> None:
 
 
 _cut_dues_pending: dict[tuple, dict] = {}   # protected by _lock, retained across session changes
+
+
+RESTORE_GRACE_S = 10   # s of grace a VSC / FCY brought back after a manager restart gives (the drivers were already driving to it; the judges start from here)
+RESTORE_MAX_AGE_S = 180.0   # a flag saved longer ago than this is not brought back (the manager was down for minutes: the director has moved on)
+
+
+def restore_flag(rc: "RaceControl", saved: dict | None, now: float) -> bool:
+    """A manager that restarted in the middle of a session starts green: if the director's flag of a moment ago was saved for THIS session, put it back. True when it did."""
+    try:
+        if not isinstance(saved, dict) or not -5.0 <= now - float(saved.get("at", 0)) <= RESTORE_MAX_AGE_S or saved.get("flag") not in ("yellow", *SLOWING):
+            return False
+        with _lock:   # (the check "still green" and the flag are ONE step: a director's flag in between is never overwritten)
+            if rc.flag != "green":
+                return False
+            rc.set_flag(saved["flag"], saved.get("pace_kmh"), grace_s=RESTORE_GRACE_S, tolerance_kmh=saved.get("tolerance_kmh") or TOL_DEFAULT, penalty=saved.get("penalty"), now=now, source="restore")
+    except (ValueError, TypeError):
+        return False
+    rc.audit("flag_restored", flag=saved["flag"], executed=True)
+    return True
+
+
+_box_cache: dict[tuple, dict] = {}
+
+
+def _pace_box(track, config, slot) -> list[float] | None:
+    """[x, z] of the pit box of `slot` on this layout (the AC_PIT_<slot> kept by app/pitentry.py), None when unknown. Read once per layout."""
+    if not track or slot is None:
+        return None
+    key = (track, config or "")
+    if key not in _box_cache:
+        data = {}
+        try:
+            from app import pitentry
+            p = pitentry.boxes_path(str(track), str(config or ""))
+            if p and p.is_file():
+                data = json.loads(p.read_text())
+        except (OSError, ValueError, ImportError):
+            data = {}
+        if len(_box_cache) > 64:
+            _box_cache.clear()
+        _box_cache[key] = data if isinstance(data, dict) else {}
+    b = _box_cache[key].get(str(slot))
+    return [round(float(b[0]), 2), round(float(b[2]), 2)] if isinstance(b, list) and len(b) >= 3 else None
 
 
 def pending_cut_dues() -> list[dict]:

@@ -354,6 +354,21 @@ def _claim_post(guid: str, code: str) -> bool:
         return False
 
 
+def _big_rcvbuf(sock) -> int:
+    """A stall of the event loop must not drop the server's datagrams (laps, pits, contacts): ask for 4 MB (the kernel caps it at rmem_max unless we may force it). -> the size it gave."""
+    import socket
+    if sock is None:
+        return 0
+    for opt in (getattr(socket, "SO_RCVBUFFORCE", None), socket.SO_RCVBUF):
+        try:
+            if opt is not None:
+                sock.setsockopt(socket.SOL_SOCKET, opt, 4 << 20)
+                break
+        except OSError:
+            continue
+    return sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+
+
 class ACSPClient(asyncio.DatagramProtocol):
     """One UDP endpoint per running server: parses events, sends commands.
 
@@ -633,6 +648,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             claim_stages(self.server_id, event["filename"])
             from app.racecontrol import claim_pace
             claim_pace(self.server_id, event["filename"])
+            from app.racecontrol import claim_contacts
+            claim_contacts(self.server_id, event["filename"], self.board.drivers)
             if self.lap_credits:
                 from app import lapcredit
                 from app.racecontrol import _results_dir
@@ -1026,11 +1043,12 @@ async def connect(
     protocol.board.shared = frozenset(protocol.board.slot_guids)   # the cars of a driver swap (a GUID «a;b»): one car for all its drivers; and the time-at-the-wheel rules
     if kept := practicekeep.load(server_id):
         practicekeep.seed(protocol.board, kept.drivers)
-    await loop.create_datagram_endpoint(
+    transport, _ = await loop.create_datagram_endpoint(
         lambda: protocol,
         local_addr=(host, local_port),
         remote_addr=(host, remote_port),
     )
+    _big_rcvbuf(transport.get_extra_info("socket"))
     protocol._hello = asyncio.create_task(protocol.hello())
     protocol._sweep = asyncio.create_task(protocol.sweep())
     return protocol

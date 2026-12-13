@@ -174,6 +174,7 @@ class Instance:
         self.http_port = http_port
         self._stopping = False
         self._log_pos = log_from
+        self._log_ino = 0   # inode of server.log at the last look (0 = not seen yet)
         self._live_from = live_from   # log offset where the lines the manager has not told yet begin: 0 for a process it started, the size of the log at adopt() otherwise
         self._reader = asyncio.create_task(self._watch())
         self._idle = asyncio.create_task(self._idle_watch()) if settings.idle_stop_seconds else None
@@ -207,6 +208,10 @@ class Instance:
         """New complete lines of server.log into the ring buffer."""
         try:
             with open(self.log_path, "rb") as f:
+                st = os.fstat(f.fileno())
+                ino, self._log_ino = getattr(self, "_log_ino", 0), st.st_ino
+                if st.st_size < self._log_pos or (ino and ino != st.st_ino):   # (a shorter file, or another one under the same name: the acServer was restarted)
+                    self._log_pos = self._live_from = 0   # the file was truncated or replaced (a restart of the acServer): read the new one from its start, not blind past its end
                 f.seek(self._log_pos)
                 data = f.read()
         except OSError:

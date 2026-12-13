@@ -152,12 +152,18 @@ local original, orig_key, expected   -- this car's own box (kept the first time,
 local function finite_box(m)   -- 16 floats: all finite, last column of rows 1-3 zero and M44 = 1 (an AC mat44f); a freed object read by mistake fails this
   local f = ffi.cast('float*', m)
   for i = 0, 15 do local v = f[i]; if v ~= v or v == math.huge or v == -math.huge or math.abs(v) > 1e7 then return false end end
-  return f[3] == 0 and f[7] == 0 and f[11] == 0 and f[15] == 1
+  if not (f[3] == 0 and f[7] == 0 and f[11] == 0 and f[15] == 1) then return false end
+  for r = 0, 2 do   -- the three axes of a pit box are unit vectors (a rotation): a matrix of garbage that happens to have the right last column is refused too
+    local n = f[r * 4] ^ 2 + f[r * 4 + 1] ^ 2 + f[r * 4 + 2] ^ 2
+    if n < 0.9 or n > 1.1 then return false end
+  end
+  return true
 end
 
 -- The caller must NOT call this while the car is in the pit lane or in a stop (a frame read by the physics thread half way is harmless on track, not in a stop).
 -- Takes the box of `slot`. Returns true, or nil and the reason (nothing was written then).
 function M.take(env, slot)
+  if M.disabled then return nil, 'disabled' end   -- the kill-switch (a setting of the app / a file the player drops): nothing is read or written
   local L, why = M.locate(env)
   if not L then return nil, why end
   local src = L.by_slot[slot]
@@ -202,6 +208,7 @@ function M.restore(env)
   if not (put(env, L.me + M.OFF.avatar_pit, original, MAT) and put(env, L.phys + M.OFF.car_pit, original, MAT) and put(env, L.pitstop + M.OFF.pitstop_pos, original + VEC_FROM, 12)) then
     return nil, 'write'
   end
+  expected = nil   -- the box is ours again: verify() has nothing written to compare with, it must not call the restored matrix «changed»
   return true
 end
 

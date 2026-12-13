@@ -44,6 +44,21 @@ def parse_flags(text: str):
     return sorted(out)
 
 
+CAR_L, CAR_W = 4.6, 1.95   # m: a typical road / GT car's box; the centre distance alone cannot tell a bumper kiss from a clean pass
+
+
+def overlap(pa, pb, length=CAR_L, width=CAR_W) -> float:
+    """How deep two cars' boxes (oriented by yaw, forward = (sin, cos)) sit inside each other in m: > 0 is a touch, <= 0 a gap (separating axis test)."""
+    dx, dz = pb[0] - pa[0], pb[2] - pa[2]
+    best = 1e9
+    for yaw in (pa[3], pb[3]):
+        for ux, uz in ((math.sin(yaw), math.cos(yaw)), (math.cos(yaw), -math.sin(yaw))):
+            half = lambda p: length / 2 * abs(math.sin(p[3]) * ux + math.cos(p[3]) * uz) + width / 2 * abs(math.cos(p[3]) * ux - math.sin(p[3]) * uz)
+            gap = half(pa) + half(pb) - abs(dx * ux + dz * uz)
+            best = min(best, gap)
+    return best
+
+
 def run(racers, laps: int, flags=(), max_s: float = 3600.0, wait_s: float = 0.0):
     state = rb.RaceState()
     for r in racers:
@@ -78,6 +93,8 @@ def run(racers, laps: int, flags=(), max_s: float = 3600.0, wait_s: float = 0.0)
         for a in range(len(racers)):
             for b in range(a + 1, len(racers)):
                 pa, pbb = racers[a].bot.pose(), racers[b].bot.pose()
+                if abs(pa[1] - pbb[1]) > rb.LEVEL_M:
+                    continue   # (one over the other on a bridge is not touching)
                 if racers[a].bot.path == racers[b].bot.path == "fast" or True:
                     stats["closest"] = min(stats["closest"], math.hypot(pa[0] - pbb[0], pa[2] - pbb[2])) if not (racers[a].bot.parked or racers[b].bot.parked) else stats["closest"]
         t += DT

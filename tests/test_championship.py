@@ -570,3 +570,30 @@ def test_elo_exempt_is_its_own_flag_and_an_older_panel_keeps_it():
     assert client.post(url, json={"guid": g, "elo_exempt": True}).json()["elo_exempt"] is True
     row = client.post(url, json={"guid": g, "name": "Invitado"}).json()   # a save that does not send it
     assert row["elo_exempt"] is True and row["exempt"] is False
+
+
+def test_the_result_carries_the_contacts_of_each_driver_and_only_a_count():
+    from app.live.board import Driver
+    from app.racecontrol import claim_contacts
+    sid = client.post("/api/v1/servers", json={"name": "Contacts"}).json()["id"]
+    _write_race_result(sid, "2026_3_5_20_5_RACE.json", [{"DriverName": "Ann", "DriverGuid": "76561190000000001", "TotalTime": 100}])
+    clean = Driver(car_id=1, guid="76561190000000002", name="Clean")
+    ann = Driver(car_id=0, guid="76561190000000001", name="Ann", hits=3, hits_car=2, hits_by={"76561190000000001": [2, 1]})
+    claim_contacts(sid, "results/2026_3_5_20_5_RACE.json", [ann, clean])
+    from app.results import parse_result_file
+    from app.servers import result_path
+    assert parse_result_file(result_path(sid, "2026_3_5_20_5_RACE.json"))["contacts"] == {"76561190000000001": {"car": 2, "wall": 1}}
+    _write_race_result(sid, "2026_3_5_21_5_RACE.json", [])
+    assert parse_result_file(result_path(sid, "2026_3_5_21_5_RACE.json"))["contacts"] == {}
+
+
+def test_a_shared_car_credits_each_contact_to_who_sat_in_it_at_the_time():
+    from app.live.board import Driver
+    from app.racecontrol import claim_contacts
+    sid = client.post("/api/v1/servers", json={"name": "Shared contacts"}).json()["id"]
+    _write_race_result(sid, "2026_3_6_20_5_RACE.json", [])
+    car = Driver(car_id=0, guid="76561190000000002", name="B", hits=3, hits_car=3, hits_by={"76561190000000001": [2, 0], "76561190000000002": [1, 0]})   # A drove, then B
+    claim_contacts(sid, "results/2026_3_6_20_5_RACE.json", [car])
+    from app.results import read_contacts
+    from app.servers import result_path
+    assert read_contacts(result_path(sid, "2026_3_6_20_5_RACE.json")) == {"76561190000000001": {"car": 2, "wall": 0}, "76561190000000002": {"car": 1, "wall": 0}}

@@ -50,6 +50,8 @@ def test_a_contact_counts_for_both_cars_and_stays_on_the_map_ten_minutes():
     b.apply({"type": "client_event", "event_type": 10, "car_id": 0, "other_car_id": 1, "speed": 42.4, "rel_kmh": 41.6, "world_pos": [10.0, 1.0, -5.0], "rel_pos": [0, 0, 0]}, now=100)
     b.apply({"type": "client_event", "event_type": 11, "car_id": 1, "other_car_id": None, "speed": 80.0, "world_pos": [1.0, 0.0, 2.0], "rel_pos": [0, 0, 0]}, now=200)
     assert _row(b, "Ana")["Hits"] == 1 and _row(b, "Beto")["Hits"] == 2
+    ana, beto = (next(d for d in b.drivers if d.name == n) for n in ("Ana", "Beto"))
+    assert (ana.hits_car, beto.hits_car) == (1, 1) and beto.hits_by == {beto.guid: [1, 1]} and ana.hits_by == {ana.guid: [1, 0]}, "a contact with a car and one with the wall are counted apart, by who sat in the car"
     lb = b.leaderboard(now=300)
     assert lb["Contacts"][0] == {"at": 100, "x": 10.0, "z": -5.0, "car": True, "name": "Ana", "speed": 42}
     assert [e["kind"] for e in lb["Events"][-2:]] == ["contact", "wall"] and lb["Events"][-2]["other"] == "Beto"

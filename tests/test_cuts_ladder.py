@@ -566,3 +566,18 @@ def test_the_rulebook_accepts_stop_and_go_and_drive_through_laps_and_refuses_the
     for bad in ([-61], [601], [1000], [1006], [-0]) if False else ([-61], [601], [1000], [1006]):
         with pytest.raises(ValidationError):
             rule(ladder=bad)
+
+
+def test_a_driver_who_leaves_with_an_open_drive_through_pays_it_in_time_and_the_next_driver_serves_nothing(live, monkeypatch):
+    sid, client, _ = live
+    _rule_of(monkeypatch, DT_RULE)
+    monkeypatch.setattr(live_rc, "_cut_served", set())
+    live_rc.on_cuts(sid, client.session, 3, 4, True)   # the first step: a live drive-through
+    rc = live_rc.state_of(sid, True, client.session)
+    assert rc.penalties and rc.dt_open
+    rc.drop_red(3)   # connection closed
+    assert not rc.penalties and not rc.dt_open, "the slot's next driver sees nothing of it"
+    rc.report_pit(3, True)
+    rc.report_pit(3, False)   # the next driver of slot 3 drives through the pits
+    assert live_rc.pending_cut_served() == set(), "his pass serves nothing of the one who left"
+    assert count(sid, fixed=30) == [10000], "what the first driver owed is charged as time (unserved_s) on the result"

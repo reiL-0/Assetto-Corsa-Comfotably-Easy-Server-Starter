@@ -44,7 +44,7 @@ from app.auth import CurrentUser, require, require_any
 from app.config import settings
 from app.db import SessionDep, engine
 from app.models import GiveBackDue, LeagueMember, LiveDue, NeutralDue, Server, Setting
-from app.results import unsaved_race_finish, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
+from app.results import unsaved_race_finish, CONTACTS_SUFFIX, FINISH_SUFFIX, PACE_SUFFIX, STAGES_PENDING, STAGES_SUFFIX, claim_orphan, pending_is_unclaimed
 from app.ladder import STOPGO_MAX_S, describe
 from app.live import acsp, fieldrec, raceaudit
 from app.live.nascar import CAUTION, DRAINING, MAX_SHARE, MAX_SHARES, MAX_TOTAL
@@ -1411,6 +1411,25 @@ def claim_pace(server_id: int, filename: str) -> None:
             log.exception("could not write who drove the pace car in %s", name)
 
 
+def claim_contacts(server_id: int, filename: str, drivers) -> None:
+    """The session ended and acServer wrote `filename`: how many times each driver touched another car / the wall goes beside the result (a count for the results page; it is no sanction)."""
+    name = re.split(r"[\\/]", str(filename))[-1]
+    counts: dict[str, list[int]] = {}
+    for d in drivers:   # (by who sat in the car when it happened; the totals of a plain car are the same thing)
+        for g, (car, wall) in d.hits_by.items():
+            mine = counts.setdefault(str(g), [0, 0])
+            mine[0] += car
+            mine[1] += wall
+    if counts and name.endswith(".json"):
+        try:
+            dst = _results_dir(server_id) / (name[: -len(".json")] + CONTACTS_SUFFIX)
+            tmp = dst.with_name(dst.name + ".tmp")   # (a request reading the result must never see half a file)
+            tmp.write_text(json.dumps(counts))
+            os.replace(tmp, dst)
+        except OSError:
+            log.exception("could not write the contacts of %s", name)
+
+
 def claim_stages(server_id: int, filename: str) -> None:
     """acServer said the session ended and wrote `filename`: if it is a race and a NASCAR journal is waiting, it becomes that result's own (<result>.stages)."""
     name = re.split(r"[\\/]", str(filename))[-1]
@@ -1978,6 +1997,68 @@ def vsc_refs_sync() -> None:
             log.exception("vsc refs: could not sync server %s", inst.server_id)
 
 
+_flag_looked: set[int] = set()   # servers whose flag file this process has already looked at once
+_flag_saved: dict[int, tuple] = {}   # server id -> (what was last written, when): the director's flag is saved to disk so a restarted manager can put it back
+
+
+def _flag_file(server_id: int) -> Path:
+    return Path(settings.data_dir) / "instances" / str(server_id) / "rc_flag.json"
+
+
+def _session_key(session) -> list:
+    s = session if isinstance(session, dict) else {}
+    return [s.get(k) for k in ("session_index", "session_type", "track", "track_config", "name")]
+
+
+def flag_plan(server_id: int, rc, session, now: float):
+    """In memory only: what the flag file needs now -> ("restore"|"write"|"clear", payload) or None. The disk is touched by `flag_do`, off the event loop."""
+    if not getattr(rc, "_restore_tried", False):
+        if not (isinstance(session, dict) and session.get("track")):
+            return None   # (the server has not told its session yet: an empty key would throw a good file away)
+        rc._restore_tried = True
+        if server_id in _flag_looked:
+            _flag_saved.pop(server_id, None)
+            return "clear", None   # (a session that began while this manager was alive, a restart of it included: the file is the one before, never put back)
+        _flag_looked.add(server_id)   # (a manager that has just started looks ONCE, for the flag of the session it finds running)
+        return "restore", _session_key(session)
+    view = rc.restore_view()
+    if view is None:
+        return ("clear", None) if _flag_saved.pop(server_id, None) is not None else None
+    key = _session_key(session)
+    sig = json.dumps([view, key], sort_keys=True)
+    last = _flag_saved.get(server_id)
+    if last and last[0] == sig and now - last[1] < 30:   # (rewritten every 30 s while it stands: the age says how long ago the manager was last alive)
+        return None
+    _flag_saved[server_id] = (sig, now)
+    return "write", {**view, "key": key, "at": now}
+
+
+def flag_do(server_id: int, rc, action: str, payload, now: float) -> bool:
+    from app.live.racecontrol import restore_flag
+    path = _flag_file(server_id)
+    try:
+        if action == "write":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload))
+            os.replace(tmp, path)
+        elif action == "clear":
+            path.unlink(missing_ok=True)
+        else:   # restore
+            _flag_saved.pop(server_id, None)   # (whatever was written before this look is not known to be on the disk any more)
+            try:
+                saved = json.loads(path.read_text())
+            except (OSError, ValueError):
+                return False
+            if not isinstance(saved, dict) or saved.get("key") != payload:   # (another session: that flag is history)
+                path.unlink(missing_ok=True)
+                return False
+            return restore_flag(rc, saved, now)
+    except OSError:
+        log.exception("the flag file of server %s could not be %s", server_id, action)
+    return False
+
+
 async def monitor_forever() -> None:
     """Judges every VSC when its grace ends (one loop for all servers, started by the app's lifespan)."""
     while True:
@@ -2008,6 +2089,10 @@ async def monitor_forever() -> None:
                 if cut_rule_stale(inst.server_id):
                     await asyncio.to_thread(cut_rule_of, inst.server_id)
                 rc = state_of(inst.server_id, True, inst.acsp.session)
+                if rc:
+                    todo = flag_plan(inst.server_id, rc, inst.acsp.session, now)
+                    if todo:
+                        await asyncio.to_thread(flag_do, inst.server_id, rc, todo[0], todo[1], now)
                 if rc and _sanctioned(inst):
                     from app.live.racecontrol import cut_rule_peek
                     rule = cut_rule_peek(inst.server_id)

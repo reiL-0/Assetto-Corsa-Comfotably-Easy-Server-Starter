@@ -6,6 +6,7 @@ Pure data (no I/O, no manager state). Moved out of `app/servers.py` unchanged; `
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -18,6 +19,37 @@ Scalar = str | int | float | bool
 
 SETUP_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")   # a file name under the server's setups/ (without «.ini»): no slash, no spaces, so nothing can escape the folder or add INI keys
 MAX_SLOTS = 50
+
+
+LABEL_SYMBOLS = frozenset(" -_.,()#+&!")   # what a NAME may hold besides letters and digits: no quotes, slashes, backslashes, «:» (illegal in a Windows path), <>|?*%;$ or backticks
+WIN_RESERVED = frozenset(("CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))))   # device names Windows will not take as a file or folder, with any extension
+KEY = re.compile(r"^[A-Za-z0-9_]{1,64}$")   # a section or key of the INI files
+SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")   # one folder name (a track, its layout, a car): no slash, no «..», no spaces
+
+
+def _label(v: str) -> str:
+    """A name people read (a server, a session, a class, a driver, a team): Latin letters, digits and a few symbols, starting with a letter or a digit, not ending in a dot or a space, no doubled dots,
+    no Windows device name, 80 characters at most, NFC. An apostrophe at the start once broke the Windows path of a race; a quote or a newline could add INI keys. (Cyrillic or CJK letters are refused
+    on purpose: acServer on Windows converts them to «?» and a look-alike letter can impersonate another name.)"""
+    v = unicodedata.normalize("NFC", v).strip()   # (spaces at the ends are trimmed, not refused: a pasted name)
+    if v and (len(v) > 80 or not v[0].isalnum() or v.endswith(".") or ".." in v or v.split(".", 1)[0].upper() in WIN_RESERVED
+              or any(not ((ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS) for ch in v)):
+        raise ValueError("a name has Latin letters, digits and ' -_.,()#+&!' only (no quotes, slashes or colons), starts with a letter or a digit, does not end in a dot")
+    return v
+
+
+def _segment(v: str) -> str:
+    """A track, a layout or a car as the folder it is in: the game's folder names, never a path."""
+    if v and (not SEGMENT.fullmatch(v) or ".." in v):
+        raise ValueError("a track, layout or car is one folder name (letters, digits, «_», «-», «.»)")
+    return v
+
+
+def _no_control(v):
+    """Any text that reaches an INI file: no control characters (a newline adds keys)."""
+    if isinstance(v, str) and any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs") for ch in v):
+        raise ValueError("text with control or invisible characters (a line break, a tab, a right-to-left mark) is not accepted")
+    return v
 
 
 def _folder_name(v: str) -> str:
@@ -37,6 +69,42 @@ class ServerIn(BaseModel):
     name: str = Field(min_length=1)
     config: dict[str, dict[str, Scalar]] = {}
     entry_list: list[dict[str, Scalar]] = []
+
+    _name = field_validator("name")(_label)
+
+    @model_validator(mode="after")
+    def _texts(self):
+        for sec, kv in [*self.config.items(), *((f"CAR_{i}", c) for i, c in enumerate(self.entry_list))]:   # (a list, not one dict: a «CAR_0» in the config must not hide behind the entry list's own)
+            if not KEY.fullmatch(sec):
+                raise ValueError("a section name is letters, digits and «_» only")
+            if sec.upper().startswith("WEATHER_"):   # (the raw config of a server: the same limits the weather form has; keys in any case, numbers as text too, what is missing counts 0)
+                up = {k.upper(): v for k, v in kv.items()}
+                if len(up) != len(kv):
+                    raise ValueError("a weather key appears twice (the same name in capitals and in small letters)")
+                def num(key):
+                    v = up.get(key, 0)
+                    try:
+                        x = float(v) if not isinstance(v, bool) else float("nan")
+                    except (TypeError, ValueError, OverflowError):
+                        x = float("nan")
+                    if x != x or abs(x) == float("inf") or (x < 0 and key != "BASE_TEMPERATURE_AMBIENT" and key != "BASE_TEMPERATURE_ROAD"):
+                        raise ValueError(f"{key} must be a plain number (no text, true/false, nan, infinity) and not negative")
+                    return x
+                weather_limits(num("BASE_TEMPERATURE_AMBIENT"), num("BASE_TEMPERATURE_ROAD"), num("VARIATION_AMBIENT"), num("VARIATION_ROAD"), num("WIND_BASE_SPEED_MIN"), num("WIND_BASE_SPEED_MAX"))
+            for k, v in kv.items():
+                if not KEY.fullmatch(k):
+                    raise ValueError("a key is letters, digits and «_» only (no «=», «;», «#», brackets)")
+                _no_control(v)
+                if k.upper() in ("NAME", "DRIVERNAME", "TEAM") and isinstance(v, str):
+                    _label(v)
+                elif sec.upper() == "SERVER" and k.upper() in ("CONFIG_TRACK",) and isinstance(v, str):
+                    _segment(v)
+                elif sec.upper() == "SERVER" and k.upper() == "CARS" and isinstance(v, str):
+                    for car in v.split(";"):
+                        _segment(car)
+                elif sec.upper() == "SERVER" and k.upper() == "TRACK" and isinstance(v, str) and not re.fullmatch(r"csp/\d+/\.\./[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", v):
+                    _segment(v)   # (the manager adds «csp/<build>/../» itself when it writes the file; one it stored before is accepted)
+        return self
 
 
 class ServerOut(BaseModel):
@@ -59,19 +127,34 @@ class ServerOut(BaseModel):
     session: dict | None = None  # the last SessionIn applied through /apply (None for a server never set up from the panel)
 
 
+def weather_limits(ambient, road, ambient_var, road_var, wind_min, wind_max) -> None:
+    """What the real acServer checks at start and answers with «ERROR: Max ... cannot exceed» (measured 2026-12-13): the server then does not start at all."""
+    if ambient + ambient_var > 45:
+        raise ValueError("ambient temperature plus its variation cannot exceed 45 °C (acServer would not start)")
+    if ambient + road + ambient_var + road_var > 75:
+        raise ValueError("road temperature (ambient + road + both variations) cannot exceed 75 °C (acServer would not start)")
+    if wind_min > 40 or wind_max > 40:
+        raise ValueError("the base wind cannot exceed 40 km/h (acServer would not start)")
+
+
 class WeatherIn(BaseModel):
     """One [WEATHER_n] block. acServer cycles through them; the name is only sent to the clients (they need it installed). With CSP the name
     ends in `_type=<WeatherFX id>` (3_clear_type=15, 7_heavy_clouds_type=7 for rain): CSP clients show that weather, others the stock folder."""
 
     graphics: str = Field(default="3_clear", pattern=r"^[\w.\-=]{1,80}$")   # CSP weather names carry _type=<id> (WeatherFX type)
-    ambient: int = Field(default=18, ge=-10, le=50)  # °C
+    ambient: int = Field(default=18, ge=-10, le=45)  # °C (acServer refuses to start above 45 once the variation is added: see `_limits`)
     road: int = Field(default=6, ge=-20, le=50)  # °C ABOVE the ambient (acServer's BASE_TEMPERATURE_ROAD is relative)
     ambient_var: int = Field(default=1, ge=0, le=20)
     road_var: int = Field(default=1, ge=0, le=20)
-    wind_min: int = Field(default=0, ge=0, le=60)  # km/h
-    wind_max: int = Field(default=0, ge=0, le=60)
+    wind_min: int = Field(default=0, ge=0, le=40)  # km/h (acServer refuses to start with a base wind above 40)
+    wind_max: int = Field(default=0, ge=0, le=40)
     wind_direction: int = Field(default=0, ge=0, le=359)  # degrees
     wind_direction_var: int = Field(default=0, ge=0, le=359)
+
+    @model_validator(mode="after")
+    def _limits(self):
+        weather_limits(self.ambient, self.road, self.ambient_var, self.road_var, self.wind_min, self.wind_max)
+        return self
 
 
 class DynamicTrackIn(BaseModel):
@@ -132,6 +215,8 @@ class EntryIn(BaseModel):
 
     _setup = field_validator("fixed_setup")(_setup_name)
     _skin = field_validator("skin")(_folder_name)
+    _driver = field_validator("driver_name", "team")(_label)
+    _model = field_validator("model")(_segment)
 
 
 class NascarSessionIn(BaseModel):
@@ -147,6 +232,7 @@ class SequenceStep(BaseModel):
 
     kind: Literal["practice", "qualify", "race"]
     name: str = Field(min_length=1, max_length=40)
+    _label_name1 = field_validator("name")(_label)
     time_min: int = Field(default=0, ge=0, le=1440)   # minutes; a race by laps has 0
     laps: int = Field(default=0, ge=0, le=999)        # a race by laps; practice and qualify have 0
     wait_s: int = Field(default=0, ge=0, le=600)      # the wait before the session starts (any kind: acServer counts it from the moment the session begins)
@@ -179,6 +265,7 @@ class ClassIn(BaseModel):
     """A racing class of a multi-class race (endurance): the car models in it and its Balance of Performance. The LIST order is the speed order (the fastest class first)."""
 
     name: str = Field(min_length=1, max_length=12)
+    _label_name2 = field_validator("name")(_label)
     models: list[str] = Field(min_length=1, max_length=20)
     ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot of these models whose own ballast is 0 (it wins over the session's general ballast)
     restrictor: int = Field(default=0, ge=0, le=100)  # %, same rule
@@ -202,10 +289,14 @@ class SessionIn(BaseModel):
     cuts_rule: CutRule | None = None
     drs_rule: DrsRule | None = None   # a manual session's DRS rules (app/live/drs.py); an event of a league uses the rulebook's
     name: str = Field(min_length=1, max_length=80)
+    _label_name3 = field_validator("name")(_label)
     password: str = ""  # join password; "" = open
     admin_password: str | None = None  # None = keep the current one
     track: str
     track_config: str = ""
+    _paths = field_validator("track", "track_config")(_segment)
+    _plain = field_validator("password", "admin_password")(_no_control)
+    _cars = field_validator("cars")(lambda v: [_segment(c) for c in v])
     cars: list[str] = []  # open slots are spread over these; ignored when `entries` is given
     max_clients: int = Field(default=10, ge=1, le=50)  # ...as is this: the entry list sets the slot count
     entries: list[EntryIn] = Field(default_factory=list, max_length=50)
@@ -428,6 +519,7 @@ class GridIn(BaseModel):
 class SetSessionIn(BaseModel):
     index: int = Field(ge=0, le=11)   # the 12 slots of the grown acServer (app/sessionpatch.py MAX_SESSIONS); the server itself answers «out of bounds» past its real length
     name: str = Field(min_length=1, max_length=40)
+    _label_name4 = field_validator("name")(_label)
     session_type: int = Field(ge=1, le=3)
     laps: int = Field(default=0, ge=0, le=999)
     time_min: int = Field(default=0, ge=0, le=1440)
