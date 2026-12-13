@@ -32,6 +32,7 @@ SIDE_M = 1.8             # m: cars further apart than this sideways do not block
 PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead and at least PASS_DV km/h slower; it comes back once the car is behind
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
+PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
 JOIN_M = 12.0            # m of the car beside it that it still sees when it is coming back to its line
 
 
@@ -145,7 +146,8 @@ class RaceBot:
         if self._passing is not None:
             o = self._passing
             gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
-            if o not in others or o.bot.path != "fast" or gap > PASS_M * 2:   # (it went into the pits, left, or pulled away: no pass was made)
+            bend = max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 20.0, 40.0)) > PASS_MAX_CURV * 2
+            if o not in others or o.bot.path != "fast" or gap > PASS_M * 2 or (bend and gap > 0):   # (it went into the pits, left, pulled away, or a bend is coming before it got by: no pass was made)
                 self._passing = None
                 self._back_to_line(others)
             elif gap < -JOIN_M * 1.5:
@@ -155,6 +157,8 @@ class RaceBot:
             return
         if abs(b.lateral) > SIDE_M / 2:   # still off the line from the last one: first back, then it looks again
             self._back_to_line(others)
+            return
+        if max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 25.0, 50.0, 75.0)) > PASS_MAX_CURV:   # (a driver starts a pass on a straight or in a braking zone, not in the middle of a bend)
             return
         for o in sorted((o for o in others if o is not self and o.bot.path == "fast"), key=lambda o: (o.bot.s - b.s) % b.fast.total):   # nearest ahead first
             gap = (o.bot.s - b.s) % b.fast.total

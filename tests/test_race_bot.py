@@ -2,6 +2,8 @@
 import importlib.util
 import math
 import sys
+
+import pytest
 from pathlib import Path
 
 import test_pace_bot as t
@@ -12,6 +14,11 @@ sys.modules["race_bot"] = rb
 _spec.loader.exec_module(rb)
 pb = rb.pb
 DT = 1 / 18
+
+
+@pytest.fixture(autouse=True)
+def _toy_track_is_one_long_bend(monkeypatch):
+    monkeypatch.setattr(rb, "PASS_MAX_CURV", 1.0)   # (the toy circle is a bend all the way round: passes may start anywhere; the straight-only rule has its own test)
 
 
 def racer(tmp_path, pace=200.0, **kw):
@@ -156,3 +163,12 @@ def test_the_car_stays_off_the_line_until_the_lane_beside_it_is_free(tmp_path):
     b.bot.s += 80.0   # B is far now
     a.decide_pass([a, b])
     assert a.bot.lateral_goal == 0.0
+
+
+def test_a_pass_does_not_start_in_a_bend(tmp_path, monkeypatch):
+    monkeypatch.setattr(rb, "PASS_MAX_CURV", 0.006)
+    slow, fast = _on_line(racer(tmp_path, 90.0), 60.0, 90.0), _on_line(racer(tmp_path, 150.0), 20.0, 150.0)
+    for _ in range(int(30 / DT)):
+        for r in (slow, fast):
+            r.step(DT, [slow, fast])
+    assert fast.bot.lateral == 0.0 and fast.passes == 0   # (a circle of the toy's radius is far over the limit everywhere)

@@ -1,0 +1,101 @@
+"""A race of ops/race_bot.py bots on a real track's lines, in simulated time (no server, no sockets): how fast the loop can say if the drivers behave.
+
+    python3 ops/race_sim.py <folder with fast_lane.ai + pit_lane.ai> [--cars 8] [--laps 6] [--flag vsc@300:80,green@360]
+
+It prints what a steward would look at: lap times per car, overtakes, the closest two cars came (centre to centre), the biggest jump of a car between two steps, the hardest
+braking and the sideways speed. Exit code 1 when a car jumped, two cars touched, or a car went through a corner faster than the line allows.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("race_bot", Path(__file__).resolve().parent / "race_bot.py")
+rb = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault("race_bot", rb)
+_spec.loader.exec_module(rb)
+pb = rb.pb
+DT = 1 / pb.HZ
+
+
+def build(lines: Path, cars: int, pace_lo: float, pace_hi: float):
+    fast, pit = pb.Spline.load(lines / "fast_lane.ai", True), pb.Spline.load(lines / "pit_lane.ai", False)
+    racers = []
+    for i in range(cars):
+        bot = pb.PaceBot(fast, pit)
+        bot.grid(i)
+        pace = pace_hi - (pace_hi - pace_lo) * i / max(cars - 1, 1) if i % 2 == 0 else pace_lo + (pace_hi - pace_lo) * (i % 3) / 3   # (a mixed field: not ordered by pace, so there is something to overtake)
+        racers.append(rb.RaceBot(bot, pace))
+    return racers
+
+
+def parse_flags(text: str):
+    out = []
+    for part in filter(None, text.split(",")):
+        name, _, at = part.partition("@")
+        t, _, pace = at.partition(":")
+        out.append((float(t), name, float(pace or 0)))
+    return sorted(out)
+
+
+def run(racers, laps: int, flags=(), max_s: float = 3600.0):
+    state = rb.RaceState()
+    for r in racers:
+        r.state = state
+    kins = [pb.kinematics.Kinematics() for _ in racers]
+    stats = dict(closest=1e9, jump=0.0, brake=0.0, lateral_v=0.0, over=0.0, laps=[[] for _ in racers])
+    prev = [r.bot.pose()[:3] for r in racers]
+    pv = [r.kmh for r in racers]
+    t, flags = 0.0, list(flags)
+    while t < max_s and min(r.bot.laps for r in racers) < laps + 1:
+        while flags and flags[0][0] <= t:
+            _, state.flag, state.pace_kmh = flags.pop(0)
+        for i, r in enumerate(racers):
+            lap = r.step(DT, racers)
+            if lap:
+                stats["laps"][i].append(lap / 1000)
+            x, y, z, yaw, vel, _ = r.bot.pose()
+            px, py, pz = prev[i]
+            stats["jump"] = max(stats["jump"], math.dist((x, y, z), (px, py, pz)) - r.kmh / 3.6 * DT)   # (more than it should have moved)
+            stats["brake"] = max(stats["brake"], (pv[i] - r.kmh) / 3.6 / DT)
+            stats["lateral_v"] = max(stats["lateral_v"], abs(r.bot.lateral - getattr(r, "_pl", 0.0)) / DT)
+            r._pl = r.bot.lateral
+            if r.bot.path == "fast":
+                k = r.bot.fast.curvature(r.bot.s)
+                stats["over"] = max(stats["over"], (r.kmh / 3.6) ** 2 * abs(k) - rb.A_LAT * 1.25)   # (lateral acceleration above the grip it was given, with 25 % of slack)
+            prev[i], pv[i] = (x, y, z), r.kmh
+        for a in range(len(racers)):
+            for b in range(a + 1, len(racers)):
+                pa, pbb = racers[a].bot.pose(), racers[b].bot.pose()
+                if racers[a].bot.path == racers[b].bot.path == "fast" or True:
+                    stats["closest"] = min(stats["closest"], math.hypot(pa[0] - pbb[0], pa[2] - pbb[2])) if not (racers[a].bot.parked or racers[b].bot.parked) else stats["closest"]
+        t += DT
+    stats["time"] = t
+    return stats
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("lines")
+    ap.add_argument("--cars", type=int, default=8)
+    ap.add_argument("--laps", type=int, default=4)
+    ap.add_argument("--pace", default="150:190", help="slowest:fastest km/h on a straight")
+    ap.add_argument("--flag", default="", help="name@seconds[:pace_kmh],... e.g. vsc@300:80,green@360")
+    a = ap.parse_args()
+    lo, hi = map(float, a.pace.split(":"))
+    racers = build(Path(a.lines), a.cars, lo, hi)
+    st = run(racers, a.laps, parse_flags(a.flag))
+    print(f"simulated {st['time']:.0f} s, {a.cars} cars")
+    for i, laps in enumerate(st["laps"]):
+        print(f"  car {i} (pace {racers[i].pace:.0f}): laps {[round(x, 1) for x in laps]}  passes {racers[i].passes}")
+    print(f"closest {st['closest']:.2f} m | biggest jump {st['jump']:.2f} m | hardest braking {st['brake']:.1f} m/s2 | sideways {st['lateral_v']:.2f} m/s | over-grip {st['over']:.1f} m/s2")
+    bad = st["jump"] > 0.5 or st["closest"] < 1.8 or st["over"] > 3.0   # (over: lateral acceleration above 1.25 x the grip it was given by more than 3 m/s2)
+    print("FAIL" if bad else "OK")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
