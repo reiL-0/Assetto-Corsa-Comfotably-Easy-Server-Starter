@@ -171,7 +171,7 @@ class PaceBot:
         if mode == "tp":   # panic: in its box at once, parked (what the game's «back to pits» does)
             if not (self.path == "pit" and self.parked):
                 self.path, self.s = "pit", self.box
-            self.top, self.parked = 0.0, True
+            self.top, self.parked, self.lateral, self.lateral_goal = 0.0, True, 0.0, 0.0
             return None
         if self.parked and not lead:
             self.top = 0.0
@@ -235,7 +235,7 @@ class PaceBot:
         if self.path == "pit" and self.box_offset:   # the lane line is the street: it slides sideways into the box over the last BOX_SLIDE m (ponytail: one offset per track, the box of this car is the middle of the pit line)
             k = self.box_offset * max(0.0, 1 - abs(self.s - self.box) / BOX_SLIDE)
             x, z = x - k * math.cos(yaw), z + k * math.sin(yaw)
-        if self.path != "pit" and self.lateral:   # beside the line (same sign as the box: + = left)
+        if self.lateral:   # beside the line (same sign as the box: + = left); it eases back to 0 at LATERAL_MPS also after the pit entry, so there is no jump
             x, z = x - self.lateral * math.cos(yaw), z + self.lateral * math.sin(yaw)
         v = self.top / 3.6
         return x, y, z, yaw, (v * math.sin(yaw), 0.0, v * math.cos(yaw)), (self.s / line.total if line.closed else 0.0)

@@ -85,6 +85,7 @@ class RaceBot:
     def reset(self):
         """A new session: the bot is back in its box (PaceBot.reset) and a stop that was under way is forgotten."""
         self.bot.reset()
+        self._passing = None
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
 
     @property
@@ -97,43 +98,75 @@ class RaceBot:
         i, n = int(b.s / b.fast.total * len(self.limit)), len(self.limit)
         v = min(self.pace, self.limit[i % n], self.limit[(i + 1) % n]) if b.path == "fast" else pb.PIT_KMH   # (the next sample too: the one it is in may be above what the next corner needs)
         st = self.state
-        if b.path == "fast" and st.pace_kmh and st.flag in ("vsc", "fcy"):
-            v = min(v, st.pace_kmh * 0.97)   # (a little under the pace: the delta the hub measures must stay positive)
-        elif b.path == "fast" and st.flag == "yellow":
+        flag = st.flag
+        if b.path == "fast" and flag in ("vsc", "fcy"):
+            v = min(v, st.pace_kmh * 0.97 if st.pace_kmh else self.pace * 0.5)   # (a little under the pace: the delta the hub measures must stay positive; no pace read yet: slow, never full speed)
+        elif b.path == "fast" and flag in ("yellow", "checkered"):
             v = min(v, self.pace * YELLOW_FACTOR)
         for o in others:
             if o is self or o.bot.path != b.path:
                 continue
             gap = (o.bot.s - b.s) % b.fast.total if b.path == "fast" else o.bot.s - b.s
-            if b.path == "fast" and abs(o.bot.lateral - b.lateral) > SIDE_M and gap > JOIN_M:
-                continue   # (it is passing in the gap beside that car: it does not queue behind it)
+            if b.path == "fast" and abs(o.bot.lateral - b.lateral) > SIDE_M:
+                continue   # (it is passing in the gap beside that car: it does not queue behind it, not even once it is alongside)
             if 0 < gap < GAP_FAR:   # (a car just ahead; one that is behind is no business of ours)
                 free = max(0.0, gap - GAP_MIN)   # the speed from which it can still brake to the other's speed within the free gap (and to a stop beside it if it is at rest)
                 v = min(v, math.sqrt((o.kmh / 3.6) ** 2 + 2 * A_BRAKE * free) * 3.6 if free else o.kmh * 0.9)
         return v
 
+    def _lane_busy(self, side: float, others) -> bool:
+        """Is there a car (on the fast line, near us along it) that is on that lateral place now or is moving to it?"""
+        b = self.bot
+        for o in others:
+            if o is self or o.bot.path != "fast":
+                continue
+            gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
+            if abs(gap) < JOIN_M * 1.5 and (abs(o.bot.lateral - side) < SIDE_M or abs(o.bot.lateral_goal - side) < SIDE_M):
+                return True
+        return False
+
+    def _back_to_line(self, others):
+        """Back to the line only when nobody is on it beside us; else it keeps its place until the lane is free (a yellow must not push a car into the one beside it)."""
+        if not self._lane_busy(0.0, others) or abs(self.bot.lateral) < SIDE_M / 2:
+            self.bot.lateral_goal = 0.0
+        else:
+            self.bot.lateral_goal = self.bot.lateral
+
     def decide_pass(self, others):
         """Moves over to the side when a clearly slower car is just ahead (never under a yellow, a VSC/FCY or in the pit lane) and back to the line once it is behind."""
         b = self.bot
-        if b.path != "fast" or self.state.flag in ("yellow", "vsc", "fcy"):
-            b.lateral_goal, self._passing = 0.0, None
+        if b.path != "fast" or self.state.flag in ("yellow", "vsc", "fcy", "checkered"):
+            self._passing = None
+            if b.path == "fast":
+                self._back_to_line(others)
+            else:
+                b.lateral_goal = 0.0
             return
         if self._passing is not None:
             o = self._passing
             gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
-            if gap < -JOIN_M * 1.5 or o.bot.path != "fast":
-                b.lateral_goal, self._passing = 0.0, None
+            if o not in others or o.bot.path != "fast" or gap > PASS_M * 2:   # (it went into the pits, left, or pulled away: no pass was made)
+                self._passing = None
+                self._back_to_line(others)
+            elif gap < -JOIN_M * 1.5:
+                self._passing = None
                 self.passes += 1
+                self._back_to_line(others)
             return
-        for o in others:
-            if o is self or o.bot.path != "fast":
-                continue
+        if abs(b.lateral) > SIDE_M / 2:   # still off the line from the last one: first back, then it looks again
+            self._back_to_line(others)
+            return
+        for o in sorted((o for o in others if o is not self and o.bot.path == "fast"), key=lambda o: (o.bot.s - b.s) % b.fast.total):   # nearest ahead first
             gap = (o.bot.s - b.s) % b.fast.total
-            if 0 < gap < PASS_M and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV and abs(o.bot.lateral - b.lateral) < SIDE_M:
-                # (the side with room: the opposite of where that car is; left by default)
-                b.lateral_goal = PASS_SIDE if o.bot.lateral <= 0 else -PASS_SIDE
-                self._passing = o
-                return
+            closing = max(0.0, (self.kmh - o.kmh) / 3.6)
+            if 0 < gap < PASS_M + closing * 1.5 and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV and abs(o.bot.lateral - b.lateral) < SIDE_M:   # (the faster the closing, the sooner it must start moving over)
+                side = PASS_SIDE if o.bot.lateral <= 0 else -PASS_SIDE   # (the opposite of where that car is; left by default)
+                if self._lane_busy(side, others):
+                    side = -side
+                    if self._lane_busy(side, others):
+                        return   # (no room on either side: it stays behind)
+                b.lateral_goal, self._passing = side, o
+            return   # (only the nearest car ahead is looked at)
 
     def step(self, dt: float, others=()):
         """One step; returns the lap time in ms when the line was crossed. The pit stop: after `pit_every` s of driving it comes in, waits `stop_s` s in its box and goes on."""

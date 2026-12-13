@@ -83,19 +83,19 @@ def test_it_brakes_in_time_for_a_stopped_car_and_a_new_session_forgets_a_pending
 
 
 def test_a_fast_bot_passes_a_slow_one_beside_it_and_goes_back_to_its_line(tmp_path):
-    import test_pace_bot
     slow, fast = racer(tmp_path, 90.0), racer(tmp_path, 150.0)
     for r, s in ((slow, 60.0), (fast, 10.0)):
         r.bot.path, r.bot.s, r.bot.parked = "fast", s, False
-    field, closest = [slow, fast], 1e9
+    field, closest, back = [slow, fast], 1e9, False
     for _ in range(int(150 / DT)):
         for r in field:
             r.step(DT, field)
         (ax, _, az, *_), (bx, _, bz, *_) = slow.bot.pose(), fast.bot.pose()
         closest = min(closest, math.hypot(ax - bx, az - bz))
+        back = back or (fast.passes >= 1 and abs(fast.bot.lateral) < 0.2)
     assert fast.passes >= 1, "it passed"
     assert closest > 2.2, f"it passed through the other car's side ({closest:.1f} m apart)"
-    assert abs(fast.bot.lateral) < 0.2 or fast._passing is not None, "back on its line (or on its way to pass again)"
+    assert back, "and it went back to its line after the pass"
 
 
 def test_it_does_not_pass_under_a_vsc_and_keeps_under_its_pace(tmp_path):
@@ -108,3 +108,51 @@ def test_it_does_not_pass_under_a_vsc_and_keeps_under_its_pace(tmp_path):
             r.step(DT, [slow, fast])
     assert fast.bot.lateral == 0.0 and fast.passes == 0
     assert fast.kmh <= 70.0 * 0.97 + 1.0, fast.kmh
+
+
+def _on_line(r, s, top=0.0):
+    r.bot.path, r.bot.s, r.bot.parked, r.bot.top = "fast", s, False, top
+    return r
+
+
+def test_two_followers_never_take_the_same_side_of_a_slow_car(tmp_path):
+    slow, a, b = _on_line(racer(tmp_path, 90.0), 80.0, 90.0), _on_line(racer(tmp_path, 150.0), 40.0, 150.0), _on_line(racer(tmp_path, 150.0), 44.0, 150.0)
+    field, worst = [slow, a, b], 1e9
+    for _ in range(int(40 / DT)):
+        for r in field:
+            r.step(DT, field)
+        for x, y in ((a, b), (a, slow), (b, slow)):
+            (px, _, pz, *_), (qx, _, qz, *_) = x.bot.pose(), y.bot.pose()
+            worst = min(worst, math.hypot(px - qx, pz - qz))
+    assert worst > 2.0, f"two cars came {worst:.1f} m apart"
+
+
+def test_a_pass_is_not_counted_when_the_slow_car_goes_into_the_pits_or_pulls_away(tmp_path):
+    slow, fast = _on_line(racer(tmp_path, 90.0), 60.0, 90.0), _on_line(racer(tmp_path, 150.0), 20.0, 150.0)
+    field = [slow, fast]
+    for _ in range(int(2 / DT)):
+        for r in field:
+            r.step(DT, field)
+    assert fast._passing is slow
+    slow.bot.path = "pit"   # it turned into the pit lane
+    fast.step(DT, field)
+    assert fast._passing is None and fast.passes == 0
+
+
+def test_a_vsc_with_no_pace_read_yet_still_slows_the_car(tmp_path):
+    r = _on_line(racer(tmp_path, 150.0), 20.0, 150.0)
+    r.state.flag, r.state.pace_kmh = "vsc", 0.0
+    for _ in range(int(30 / DT)):
+        r.step(DT, [r])
+    assert r.kmh <= 150.0 * 0.5 + 1.0, r.kmh
+
+
+def test_the_car_stays_off_the_line_until_the_lane_beside_it_is_free(tmp_path):
+    a, b = _on_line(racer(tmp_path, 150.0), 50.0, 100.0), _on_line(racer(tmp_path, 100.0), 50.0, 100.0)
+    a.bot.lateral = a.bot.lateral_goal = 2.6   # A is passing B on the left
+    a.state.flag = "yellow"
+    a.decide_pass([a, b])
+    assert a.bot.lateral_goal == 2.6, "a yellow flag must not push A back onto B"
+    b.bot.s += 80.0   # B is far now
+    a.decide_pass([a, b])
+    assert a.bot.lateral_goal == 0.0
