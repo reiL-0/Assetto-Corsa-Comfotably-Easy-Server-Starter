@@ -39,6 +39,10 @@ BOX_SLIDE = 25.0   # metres before and after the box over which the car moves fr
 BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
 NO_BOX_WAIT = 600.0   # s before looking again when the track has no box for this slot (joining and leaving every few seconds would fill the chat)
 
+_ks = importlib.util.spec_from_file_location("kinematics", Path(__file__).resolve().parent / "kinematics.py")
+kinematics = importlib.util.module_from_spec(_ks)
+sys.modules.setdefault("kinematics", kinematics)   # (dataclass(slots=True) looks its module up here)
+_ks.loader.exec_module(kinematics)
 _spec = importlib.util.spec_from_file_location("fake_client", Path(__file__).resolve().parent / "fake_client.py")
 fc = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault("fake_client", fc)
@@ -74,6 +78,11 @@ class Spline:
         dx, dz = b[0] - a[0], b[2] - a[2]
         yaw = math.atan2(dx, dz) if (dx or dz) else 0.0   # YAW: see the module note
         return a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, yaw
+
+    def curvature(self, s: float, half: float = 3.0) -> float:
+        """1/m, + = turning left (the heading falls: yaw = atan2(dx, dz) grows to the right), from the heading `half` m behind to `half` m ahead."""
+        d = (self.at(s - half)[3] - self.at(s + half)[3] + math.pi) % (2 * math.pi) - math.pi
+        return d / (2 * half)
 
     def nearest(self, p) -> float:
         """Distance along the line of the point nearest to `p` (a vertex is enough: the points are ~1.5 m apart)."""
@@ -202,6 +211,14 @@ class PaceBot:
                 self.path, self.s, self.top = "pit", 0.0, min(self.top, PIT_KMH)   # (it has braked before the entry: never above the pit lane speed inside)
         return lap
 
+    def frame(self, kin, dt: float):
+        """The packet fields of a real car for this step (ops/kinematics.py): wheel speeds, steer, rpm, gear... from the speed it has now and the bend under it."""
+        line = self.pit if self.path == "pit" else self.fast
+        v = self.top / 3.6
+        a = (v - getattr(self, "_v", v)) / dt if dt > 0 else 0.0
+        self._v = v
+        return kin.step(dt, v, a, line.curvature(self.s), self.pitch())
+
     def pitch(self) -> float:
         """The slope under the car in radians, + = uphill, from 2 m behind to 2 m ahead on its line."""
         line = self.pit if self.path == "pit" else self.fast
@@ -288,6 +305,7 @@ def leads_from_grid(bot: PaceBot, mode: str, session_type: int, since: float | N
 def drive(d, bot: PaceBot, link: Link):
     """Until the server drops us."""
     t = time.monotonic()
+    kin = kinematics.Kinematics()
     seen, since = d.new_sessions, None   # (`since`: when a session began while connected; a bot that joins a race already running never jumps to the grid)
     while link.want and not any(k == "closed" for _, k, _ in d.events):   # (not wanted any more = the session chose a real pace car or none: it leaves the server)
         now = time.monotonic()
@@ -302,6 +320,7 @@ def drive(d, bot: PaceBot, link: Link):
         x, y, z, yaw, vel, norm = bot.pose()
         d.set_speed(bot.top)
         d.pitch = bot.pitch()
+        d.frame = bot.frame(kin, dt)
         d.place(x, y, z, norm, yaw, vel)
         d.update()
         if lap:

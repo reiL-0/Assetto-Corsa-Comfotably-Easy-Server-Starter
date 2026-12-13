@@ -95,16 +95,19 @@ class RaceBot:
 def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event):
     """One loop for every bot of the process (each its own connection): they see each other, which is what the following needs."""
     t = time.monotonic()
+    kins = [pb.kinematics.Kinematics() for _ in racers]
     while not stop.is_set():
         now = time.monotonic()
         dt, t = now - t, now
-        for d, r in zip(drivers, racers):
+        for d, r, kin in zip(drivers, racers, kins):
             if d.new_sessions != getattr(d, "_seen", d.new_sessions):
                 r.reset()
             d._seen = d.new_sessions
             lap = r.step(dt, racers)
             x, y, z, yaw, vel, norm = r.bot.pose()
             d.set_speed(r.bot.top)
+            d.pitch = r.bot.pitch()
+            d.frame = r.bot.frame(kin, dt)
             d.place(x, y, z, norm, yaw, vel)
             d.update()
             if lap:

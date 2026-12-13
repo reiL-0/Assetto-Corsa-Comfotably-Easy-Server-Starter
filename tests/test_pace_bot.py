@@ -470,3 +470,13 @@ def test_join_asks_with_the_cfg_password(tmp_path, monkeypatch):
     args = type("A", (), dict(host="h", port=1, guid=1, name="n", car="a", tyre="", lines=str(tmp_path / "pace_lines"), server=6, password="stale"))()
     pb.join(args, "")
     assert seen == ["right"]
+
+
+def test_curvature_sign_and_size():
+    """A circle of 100 m radius turning left (yaw falls) reads +0.01 1/m; the same turning right reads -0.01; a straight reads 0."""
+    import math
+    for sgn in (1, -1):
+        pts = [(100 * math.sin(-sgn * i * 0.015), 0.0, 100 * math.cos(-sgn * i * 0.015)) for i in range(420)]
+        c = pb.Spline(pts, False).curvature(300.0)
+        assert abs(c - sgn * 0.01) < 0.002, (sgn, c)
+    assert pb.Spline([(0.0, 0.0, float(i)) for i in range(100)], False).curvature(50.0) == 0.0

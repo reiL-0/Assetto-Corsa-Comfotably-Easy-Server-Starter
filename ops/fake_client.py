@@ -286,9 +286,12 @@ class FakeDriver:
         st, gas = self._pedals()
         st |= 0x20 if self.lights else 0
         vx, vy, vz = self._vel if getattr(self, "_vel", None) else (0.0, 0.0, self._speed)
+        fr = getattr(self, "frame", None)   # a ops/kinematics.py Frame: the fields of a real car (4 wheel speeds, steer, rpm, gear, roll) instead of the fixed ones below
+        if fr:
+            st, gas = fr.status_bits(lights=self.lights) | (st & ~0x30), fr.gas
         pak = struct.pack("<BI3f3f3f4BBBHB I h B f", self._seq, int((time.monotonic() - self._t0) * 1000),
-                          x, y, z, -getattr(self, "_yaw", 0.0), self.pitch, 0.0, vx, vy, vz,   # (the game turns the car about Y by -rotation.x: createFromEuler)
-                          *self._wheel_bytes(), 127, 127, 3000 if self._speed else 800, 2 if self._speed else 0,
+                          x, y, z, -getattr(self, "_yaw", 0.0), self.pitch, fr.roll if fr else 0.0, vx, vy, vz,   # (the game turns the car about Y by -rotation.x: createFromEuler)
+                          *(fr.wheel_bytes if fr else self._wheel_bytes()), *((fr.steer_byte, fr.front_wheel_byte, fr.rpm, fr.gear) if fr else (127, 127, 3000 if self._speed else 800, 2 if self._speed else 0)),
                           st, 0, gas, self._norm)
         self.udp.send(bytes([POSITION_UPDATE]) + pak)
 
