@@ -172,3 +172,20 @@ def test_a_pass_does_not_start_in_a_bend(tmp_path, monkeypatch):
         for r in (slow, fast):
             r.step(DT, [slow, fast])
     assert fast.bot.lateral == 0.0 and fast.passes == 0   # (a circle of the toy's radius is far over the limit everywhere)
+
+
+def test_a_start_waits_for_the_lights_and_a_jump_start_moves_before_them(tmp_path):
+    honest, jumper = racer(tmp_path, 150.0), racer(tmp_path, 150.0)
+    jumper.jump_s = 1.5
+    for r, slot in ((honest, 1), (jumper, 0)):   # (the jumper is on pole: a car behind a still one cannot move before it)
+        r.reaction_s = 0.3
+        r.start_race(10.0, slot)   # 10 s of countdown
+    first = {}
+    for k in range(int(14 / DT)):
+        for name, r in (("honest", honest), ("jumper", jumper)):
+            r.step(DT, [honest, jumper])
+            if r.bot.top > 1.0:
+                first.setdefault(name, k * DT)
+    assert abs(first["honest"] - (10.0 + 0.3)) < 0.3, first   # (it goes at the lights plus its reaction, not before)
+    assert abs(first["jumper"] - (10.0 + 0.3 - 1.5)) < 0.3, first   # (1.5 s early: what the judge of the false start has to see)
+    assert honest.moved_at is not None and jumper.moved_at < honest.moved_at - 1.4

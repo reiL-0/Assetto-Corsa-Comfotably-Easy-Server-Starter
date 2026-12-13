@@ -33,6 +33,7 @@ PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead 
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
 PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
+EXIT_WATCH_M, EXIT_GAP_S = 60.0, 4.0   # it starts looking at the track this far before the pit exit, and wants this many seconds of free track behind the exit
 JOIN_M = 12.0            # m of the car beside it that it still sees when it is coming back to its line
 
 
@@ -72,16 +73,47 @@ def speed_profile(line, pace_kmh: float):
     return [x * 3.6 for x in v]
 
 
+ON_TRACK_M = 3.0   # a car of the pit lane line that is this close to the fast line is on the track (the entry and exit of a pit lane run along the racing line: Imola's for 1.7 km)
+
+
+def fast_s_of(o: "RaceBot"):
+    """Where along the fast line a car is: its own distance when it is on the track, the nearest point of the fast line for a car in the pit lane that is on the track's width, else None (in its box, or in the lane beside the track)."""
+    b = o.bot
+    if b.path == "fast":
+        return b.s
+    x, _, z, *_ = b.pose()
+    pts, n = b.fast.pts, len(b.fast.pts)
+    hint = getattr(b, "_fs_hint", None)
+    idx = range(n) if hint is None else ((hint + k) % n for k in range(-60, 61))
+    best = min(idx, key=lambda k: (pts[k][0] - x) ** 2 + (pts[k][2] - z) ** 2)
+    if math.hypot(pts[best][0] - x, pts[best][2] - z) > ON_TRACK_M:
+        b._fs_hint = None
+        return None
+    b._fs_hint = best
+    return b.fast.cum[best]
+
+
 class RaceBot:
     def __init__(self, bot: "pb.PaceBot", pace_kmh: float = 150.0, pit_every_s: float = 0.0, stop_s: float = 25.0, state: "RaceState | None" = None):
         self.bot, self.pace, self.pit_every, self.stop_s = bot, pace_kmh, pit_every_s, stop_s
         self.state = state or RaceState()
+        self.clock, self.release_at = 0.0, 0.0   # s since the race start was announced / when this driver lets the brake go (0 = no start to wait for: a mid-race join)
+        self.jump_s = 0.0   # a driver who anticipates the lights: seconds BEFORE the lights it already moves (the false start; 0 = an honest one)
+        self.reaction_s = 0.3   # how long after the lights an honest driver takes to go (a person: 0.15-0.45 s; set it per bot)
+        self.moved_at = None   # race clock second at which it first moved on the grid (None until then)
         self.passes = 0   # overtakes finished (the car it was passing is behind)
         self._passing = None
         self.limit = speed_profile(bot.fast, pace_kmh)
         bot.up, bot.down = A_UP * 3.6, A_BRAKE * 3.6
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
         self.pits = 0
+
+    def start_race(self, wait_s: float, grid_slot: int | None = None):
+        """A standing start: back on its grid place, the brake held until `wait_s` s (the countdown the server runs, the lights) plus its reaction minus what it anticipates."""
+        if grid_slot is not None:
+            self.bot.grid(grid_slot)
+        self._passing, self.want_pit, self.moved_at = None, False, None
+        self.clock, self.release_at = 0.0, max(0.0, wait_s + self.reaction_s - self.jump_s)
 
     def reset(self):
         """A new session: the bot is back in its box (PaceBot.reset) and a stop that was under way is forgotten."""
@@ -104,10 +136,20 @@ class RaceBot:
             v = min(v, st.pace_kmh * 0.97 if st.pace_kmh else self.pace * 0.5)   # (a little under the pace: the delta the hub measures must stay positive; no pace read yet: slow, never full speed)
         elif b.path == "fast" and flag in ("yellow", "checkered"):
             v = min(v, self.pace * YELLOW_FACTOR)
+        if b.path == "pit" and not self.want_pit and not b.parked:   # leaving the pit lane: it waits at the exit for a gap in the cars coming down the track (a car in the pits has no right of way)
+            to_exit = b.pit.total - b.s
+            if to_exit < EXIT_WATCH_M and any(0 < (b.exit - o.bot.s) % b.fast.total < EXIT_GAP_S * max(o.kmh, 60.0) / 3.6 + 30.0 for o in others if o is not self and o.bot.path == "fast"):
+                v = min(v, math.sqrt(2 * A_BRAKE * max(0.0, to_exit - 4.0)) * 3.6)   # (it brakes to stand 4 m short of the exit)
         for o in others:
-            if o is self or o.bot.path != b.path or (b.path == "pit" and o.bot.parked):   # (a car standing in its box is beside the lane: the ones going by do not queue behind it)
+            if o is self or (b.path == "pit" and (o.bot.path != "pit" or o.bot.parked)):   # (in the pit lane: only the other cars moving in it; one standing in its box is beside the lane)
                 continue
-            gap = (o.bot.s - b.s) % b.fast.total if b.path == "fast" else o.bot.s - b.s
+            if b.path == "fast":
+                os_ = fast_s_of(o)   # (a car of the pit lane that is on the track counts as a slow car on it)
+                if os_ is None:
+                    continue
+            else:
+                os_ = o.bot.s
+            gap = (os_ - b.s) % b.fast.total if b.path == "fast" else os_ - b.s
             if b.path == "fast" and abs(o.bot.lateral - b.lateral) > SIDE_M:
                 continue   # (it is passing in the gap beside that car: it does not queue behind it, not even once it is alongside)
             if 0 < gap < GAP_FAR:   # (a car just ahead; one that is behind is no business of ours)
@@ -175,6 +217,11 @@ class RaceBot:
     def step(self, dt: float, others=()):
         """One step; returns the lap time in ms when the line was crossed. The pit stop: after `pit_every` s of driving it comes in, waits `stop_s` s in its box and goes on."""
         b = self.bot
+        self.clock += dt
+        if self.clock < self.release_at and not b.in_pit:   # the brake is still on: the lights have not gone out (or the driver has not reacted yet)
+            return b.step(dt, "wait", 0.0)
+        if self.moved_at is None and self.release_at:
+            self.moved_at = self.clock   # (the first step it is allowed to move: for a jump start this is BEFORE the lights, which the manager's judge must see)
         if not b.in_pit:
             self.since_pit += dt
             self.want_pit = self.pit_every > 0 and self.since_pit >= self.pit_every
@@ -188,7 +235,7 @@ class RaceBot:
         return b.step(dt, mode, max(0.1, self.target(others)))   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
 
 
-def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event):
+def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event, wait_s: float = 30.0):
     """One loop for every bot of the process (each its own connection): they see each other, which is what the following needs."""
     t = time.monotonic()
     kins = [pb.kinematics.Kinematics() for _ in racers]
@@ -197,7 +244,10 @@ def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event):
         dt, t = now - t, now
         for d, r, kin in zip(drivers, racers, kins):
             if d.new_sessions != getattr(d, "_seen", d.new_sessions):
-                r.reset()
+                if d.session_type == fc.RACE and d.grid_slot is not None:   # a race: on its grid place, brake held for the countdown of the server (WAIT_TIME), then the lights
+                    r.start_race(wait_s, d.grid_slot)
+                else:
+                    r.reset()
             d._seen = d.new_sessions
             lap = r.step(dt, racers)
             x, y, z, yaw, vel, norm = r.bot.pose()
@@ -217,7 +267,8 @@ def main():
     ap.add_argument("--port", type=int, default=9600)
     ap.add_argument("--lines", default="")
     ap.add_argument("--content", default="")
-    ap.add_argument("--bots", nargs="+", required=True, help="guid:name:pace_kmh")
+    ap.add_argument("--bots", nargs="+", required=True, help="guid:name:pace_kmh[:jump_ms[:reaction_ms]]  jump_ms = how long BEFORE the lights it already moves (a false start); reaction_ms = how long after them it goes")
+    ap.add_argument("--wait-time", type=float, default=30.0, help="the server's WAIT_TIME for the race: the countdown the cars stand on the grid")
     ap.add_argument("--car", default="bmw_m3_e30")
     ap.add_argument("--password", default=os.environ.get("PACE_PASSWORD", ""), help="better as the PACE_PASSWORD variable: a command line is readable by every user of the machine")
     ap.add_argument("--base", default="", help="the website: the bots then obey its flag (yellow, VSC, FCY)")
@@ -231,14 +282,18 @@ def main():
     threading.Thread(target=state.run, daemon=True).start()
     try:
         for spec in a.bots:
-            guid, name, kmh = spec.split(":")
+            guid, name, kmh, *extra = spec.split(":")
             d = fc.FakeDriver(a.host, a.port, guid=int(guid), name=name, car=a.car, password=a.password).connect()
             drivers.append(d)   # (in the list at once: if the next one fails, `finally` closes this one)
             d.lights = True
             bot = pb.load_lines(a.content, d.track, d.track_config, a.lines)
             bot.grid(len(drivers) - 1)   # (each on its own grid place)
             racers.append(RaceBot(bot, float(kmh), a.pit_every, a.stop, state))
-        drive_field(drivers, racers, stop)
+            if extra and extra[0]:
+                racers[-1].jump_s = float(extra[0]) / 1000
+            if len(extra) > 1 and extra[1]:
+                racers[-1].reaction_s = float(extra[1]) / 1000
+        drive_field(drivers, racers, stop, a.wait_time)
     except KeyboardInterrupt:
         pass
     finally:

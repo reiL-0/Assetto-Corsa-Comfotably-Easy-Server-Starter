@@ -44,10 +44,12 @@ def parse_flags(text: str):
     return sorted(out)
 
 
-def run(racers, laps: int, flags=(), max_s: float = 3600.0):
+def run(racers, laps: int, flags=(), max_s: float = 3600.0, wait_s: float = 0.0):
     state = rb.RaceState()
     for r in racers:
         r.state = state
+        if wait_s:
+            r.start_race(wait_s)   # (they stand on the grid they were built on)
     kins = [pb.kinematics.Kinematics() for _ in racers]
     stats = dict(closest=1e9, jump=0.0, brake=0.0, lateral_v=0.0, over=0.0, laps=[[] for _ in racers], cross=[[] for _ in racers])
     prev = [r.bot.pose()[:3] for r in racers]
@@ -89,6 +91,8 @@ def main():
     ap.add_argument("--cars", type=int, default=8)
     ap.add_argument("--laps", type=int, default=4)
     ap.add_argument("--pace", default="150:190", help="slowest:fastest km/h on a straight")
+    ap.add_argument("--wait", type=float, default=0.0, help="seconds of countdown on the grid before the lights go out (0 = a rolling race: nobody waits)")
+    ap.add_argument("--jump", default="", help="car:ms,... the cars that anticipate the lights by that many ms (false start), e.g. 2:1200")
     ap.add_argument("--pit-every", type=float, default=0.0, help="seconds of driving between pit stops (0 = none)")
     ap.add_argument("--flag", default="", help="name@seconds[:pace_kmh],... e.g. vsc@300:80,green@360")
     a = ap.parse_args()
@@ -96,7 +100,12 @@ def main():
     boxes_file = Path(a.lines).parent / f"{Path(a.lines).name}.json"   # (<track>/<config>.json beside <track>/<config>/ in the manager's pace_pits layout)
     boxes = json.loads(boxes_file.read_text()) if boxes_file.exists() else None
     racers = build(Path(a.lines), a.cars, lo, hi, a.pit_every, boxes=boxes)
-    st = run(racers, a.laps, parse_flags(a.flag))
+    for part in filter(None, a.jump.split(",")):
+        i, _, ms = part.partition(":")
+        racers[int(i)].jump_s = float(ms) / 1000
+    st = run(racers, a.laps, parse_flags(a.flag), wait_s=a.wait)
+    if a.wait:
+        print("  first move vs lights:", [None if r.moved_at is None else round(r.moved_at - a.wait, 2) for r in racers], "(s; negative = before the lights)")
     print(f"simulated {st['time']:.0f} s, {a.cars} cars")
     for i, laps in enumerate(st["laps"]):
         print(f"  car {i} (pace {racers[i].pace:.0f}): laps {[round(x, 1) for x in laps]}  passes {racers[i].passes} pits {racers[i].pits}")
