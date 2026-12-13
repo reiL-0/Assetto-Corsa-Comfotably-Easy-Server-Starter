@@ -33,6 +33,7 @@ PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead 
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
 PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
+NOSE_M, NOSE_SIDE_M = 8.0, 2.3   # a car this close ahead of the nose and this near the line of travel makes it slow down below that car's speed
 RELEASE_S = 5.0   # ... or this many seconds away at its speed
 RELEASE_M = 30.0   # m: a car coming down the pit lane this close before a box has the right of way over the one that wants to leave it
 RACE_SLIDE_M = 8.0   # m over which a race bot turns into its box
@@ -79,7 +80,7 @@ ON_TRACK_M = 3.0   # a car of the pit lane line that is this close to the fast l
 
 
 def fast_pos_of(o: "RaceBot"):
-    """(distance along the fast line, metres to its left) of a car: its own for a car on the track; for a car of the pit lane that is on the track's width the nearest point of the fast line and how far to the side of it the car is (the connectors of a pit lane drift a few metres from the racing line); None for one in its box or in the lane beside the track."""
+    """(distance along the fast line, metres to its left) of a car: its own for a car on the track; for a car of the pit lane that is on the track's width the nearest point of the fast line and lateral None (= it fills the width); None for one in its box or in the lane beside the track."""
     b = o.bot
     if b.path == "fast":
         return b.s, b.lateral
@@ -94,7 +95,7 @@ def fast_pos_of(o: "RaceBot"):
     b._fs_hint = best
     s = b.fast.cum[best]
     lx, _, lz, yaw = b.fast.at(s)
-    return s, -(x - lx) * math.cos(yaw) + (z - lz) * math.sin(yaw)   # (+ = left, as the box offset and `lateral`)
+    return s, None   # a car of the pit lane on the track's width: its connector crosses the racing line (Mugello: from 3 m on one side to 2 m on the other in 25 m), so for the others it is in every lane at once: they queue behind it, they do not pass it
 
 
 def fast_s_of(o: "RaceBot"):
@@ -147,9 +148,18 @@ class RaceBot:
         elif b.path == "fast" and flag in ("yellow", "checkered"):
             v = min(v, self.pace * YELLOW_FACTOR)
         if b.path == "pit" and not self.want_pit and not b.parked:   # leaving the pit lane: it waits at the exit for a gap in the cars coming down the track (a car in the pits has no right of way)
-            to_exit = b.pit.total - b.s
+            to_exit = b.merge_s - b.s   # (it waits where the lane joins the track's width, not at its very end: from there it would be a stopped car on the racing line)
             if to_exit < EXIT_WATCH_M and any(0 < (b.exit - o.bot.s) % b.fast.total < EXIT_GAP_S * max(o.kmh, 60.0) / 3.6 + 30.0 for o in others if o is not self and o.bot.path == "fast"):
                 v = min(v, math.sqrt(2 * A_BRAKE * max(0.0, to_exit - 4.0)) * 3.6)   # (it brakes to stand 4 m short of the exit)
+        bx, _, bz, byaw, *_ = b.pose()
+        for o in others:   # the last word is the real distance: a car close ahead of the nose, whatever lane or line each one thinks it is on, is slowed down for (it is what stops the cases the bookkeeping above does not see)
+            if o is self or (o.bot.parked and o.bot.in_pit):
+                continue
+            ox, _, oz, *_ = o.bot.pose()
+            dx, dz = ox - bx, oz - bz
+            ahead, side = dx * math.sin(byaw) + dz * math.cos(byaw), abs(dx * math.cos(byaw) - dz * math.sin(byaw))
+            if 0.0 < ahead < NOSE_M and side < NOSE_SIDE_M:
+                v = min(v, o.kmh * 0.7)
         for o in others:
             if o is self or (b.path == "pit" and (o.bot.path != "pit" or o.bot.parked)):   # (in the pit lane: only the other cars moving in it; one standing in its box is beside the lane)
                 continue
@@ -158,11 +168,13 @@ class RaceBot:
                 if pos is None:
                     continue
                 os_, olat = pos
+                if olat is None:
+                    olat = b.lateral   # (a pit car on the track fills the width)
             else:
                 os_, olat = o.bot.s, o.bot.lateral
             gap = (os_ - b.s) % b.fast.total if b.path == "fast" else os_ - b.s
-            if b.path == "fast" and abs(olat - b.lateral) > SIDE_M:
-                continue   # (it is passing in the gap beside that car: it does not queue behind it, not even once it is alongside)
+            if b.path == "fast" and min(abs(olat - b.lateral), abs(olat - b.lateral_goal)) > SIDE_M:
+                continue   # (it is passing in the gap beside that car, and it is not on its way into that car's lane: it does not queue behind it, not even once it is alongside)
             if 0 < gap < GAP_FAR:   # (a car just ahead; one that is behind is no business of ours)
                 free = max(0.0, gap - GAP_MIN)   # the speed from which it can still brake to the other's speed within the free gap (and to a stop beside it if it is at rest)
                 v = min(v, math.sqrt((o.kmh / 3.6) ** 2 + 2 * A_BRAKE * free) * 3.6 if free else o.kmh * 0.9)
@@ -177,8 +189,11 @@ class RaceBot:
                 continue
             os_, lat = pos
             gap = (os_ - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
-            goal = lat if o.bot.path != "fast" else o.bot.lateral_goal
-            if abs(gap) < JOIN_M * 1.5 and (abs(lat - side) < SIDE_M or abs(goal - side) < SIDE_M):
+            if lat is None:
+                if abs(gap) < JOIN_M * 1.5:
+                    return True   # (a pit car on the track fills it: no lane is free beside it)
+                continue
+            if abs(gap) < JOIN_M * 1.5 and (abs(lat - side) < SIDE_M or abs(o.bot.lateral_goal - side) < SIDE_M):
                 return True
         return False
 
@@ -217,6 +232,12 @@ class RaceBot:
                 self._passing = None
                 self.passes += 1
                 self._back_to_line(others)
+            else:
+                lat = fast_pos_of(o)[1]
+                if gap > 0 and b.lateral_goal and lat is not None and abs(lat - b.lateral_goal) < SIDE_M:
+                    other = -b.lateral_goal
+                    if not self._lane_busy(other, others):
+                        b.lateral_goal = other
             return
         if abs(b.lateral) > SIDE_M / 2:   # still off the line from the last one: first back, then it looks again
             self._back_to_line(others)
@@ -226,12 +247,15 @@ class RaceBot:
         seen = [(fast_pos_of(o), o) for o in others if o is not self]
         for (os_, lat), o in sorted(((q, o) for q, o in seen if q is not None), key=lambda t: (t[0][0] - b.s) % b.fast.total):   # nearest ahead first
             gap = (os_ - b.s) % b.fast.total
+            if lat is None:
+                if 0 < gap < PASS_M:
+                    return   # (a pit car on the track: it queues behind it)
+                continue
             if gap == 0 or abs(lat - b.lateral) >= SIDE_M:
                 continue   # (a car beside us, or in another lane, is not in our way: the next one may be)
             closing = max(0.0, (self.kmh - o.kmh) / 3.6)
             if 0 < gap < PASS_M + closing * 1.5 and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV:   # (the faster the closing, the sooner it must start moving over)
-                goal = lat if o.bot.path != "fast" else o.bot.lateral_goal   # (where that car is going: it may be moving over to pass somebody)
-                side = PASS_SIDE if lat + goal <= 0 else -PASS_SIDE   # (the opposite of where that car is; left by default)
+                side = PASS_SIDE if lat + o.bot.lateral_goal <= 0 else -PASS_SIDE   # (where that car is going: it may be moving over to pass somebody)   # (the opposite of where that car is; left by default)
                 if self._lane_busy(side, others):
                     side = -side
                     if self._lane_busy(side, others):

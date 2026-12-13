@@ -36,6 +36,7 @@ PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may s
 BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
 LATERAL_MPS = 1.2   # m/s a car moves sideways to pass or to let by (a lane change over ~2 s)
+MERGE_M = 3.0   # a pit lane point within this of the fast line is on the track's width (ops/race_bot.py ON_TRACK_M is the same number)
 SEAM_M = 15.0   # m over which the gap between the pit lane line and the fast line (up to ~1 m on real tracks) is closed after the car moves from one to the other
 LINE_M = 40.0   # a pit lane further than this from the start/finish line has no line of its own to count laps on
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
@@ -139,6 +140,22 @@ class PaceBot:
             self.pit_line = None   # (the pit lane does not bypass the line: the fast line's own crossing counts)
         self.up, self.down = PC_UP, PC_DOWN   # km/h per second it may speed up / slow down (a race bot, ops/race_bot.py, drives harder than a pace car)
         self.reset()
+
+    @property
+    def merge_s(self) -> float:
+        """Distance along the pit lane from which it runs on the width of the track up to its exit (the connector that joins the racing line): a car that has to wait for a gap stops BEFORE it, not on the track. The pit lane's own length when it never leaves the track's width."""
+        m = getattr(self, "_merge", None)
+        if m is None:
+            m, n, i = self.pit.total, len(self.fast.pts), None
+            for k in range(len(self.pit.pts) - 1, -1, -1):   # from the exit backwards while it stays within ON_TRACK_M of the fast line (the nearest point moves along, so the search window follows)
+                x, _, z = self.pit.pts[k]
+                idx = range(n) if i is None else ((i + d) % n for d in range(-40, 41))
+                i = min(idx, key=lambda q: (self.fast.pts[q][0] - x) ** 2 + (self.fast.pts[q][2] - z) ** 2)
+                if math.hypot(self.fast.pts[i][0] - x, self.fast.pts[i][2] - z) > MERGE_M:
+                    break
+                m = self.pit.cum[k]
+            self._merge = m
+        return m
 
     def use_box(self, x: float, z: float):
         """Its real box (AC_PIT_N of the track): where along the pit lane it is, and how far to the side (+ = left of the direction of travel, as `box_offset`). Raises ValueError for a point that is
