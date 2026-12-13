@@ -185,7 +185,7 @@ class FakeDriver:
         idx, typ, tmin, laps = r.unpack("BBHH")
         self.current = Session(typ, laps, tmin, name, idx)
         r.unpack("f")                               # grip
-        self.session_id = r.unpack("B")
+        r.unpack("B")                               # (a second byte that is NOT the slot: measured 6 for car 9 on a real acServer; the slot is the first one, the one the server logs as "ACCEPTED FOR CAR")
         self.session_time_ms = r.unpack("q")
         self.checksum_paths = [r.s8() for _ in range(r.unpack("B"))]
 
