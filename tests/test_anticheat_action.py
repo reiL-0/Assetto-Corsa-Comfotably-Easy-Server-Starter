@@ -159,3 +159,17 @@ def test_required_apps_warn_does_not_disable_anticheat_kick(monkeypatch):
         action.tick([inst]); now[0] += 25
     assert action._states[(1, "g", 1)]["tc"].get("kicked")
     assert not action._app_states[(1, "g", 1)]["lua/foo"].get("kicked")
+
+
+def test_the_metrics_event_keeps_the_rule_as_text_not_in_the_float_value(monkeypatch):
+    """Production 2026-12: `value=rule` ('ai') in the float column of `activity` made every warning and kick fail to be recorded (ValueError in metrics.log)."""
+    action._states.clear(); action._kicks.clear(); action._tripped.clear()
+    seen = []
+    monkeypatch.setattr(action.metrics, "enqueue", lambda sid, kind, **kw: seen.append((kind, kw)))
+    now, sent, inst = _kick_world(monkeypatch, 1)
+    _drive(now, inst)
+    kinds = {k for k, _ in seen}
+    assert {"anticheat_warn", "anticheat_kick"} <= kinds, kinds
+    for kind, kw in seen:
+        assert not isinstance(kw.get("value"), str), (kind, kw)
+        assert kw.get("track") == "tc", (kind, kw)
