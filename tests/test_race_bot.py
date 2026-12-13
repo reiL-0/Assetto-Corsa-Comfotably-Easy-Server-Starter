@@ -34,8 +34,13 @@ def test_the_corner_limits_the_speed_and_it_brakes_before_it_not_in_it(tmp_path)
     assert worst <= rb.A_BRAKE * 3.6 * DT + 1e-6, "it never slows down by more than its braking"
 
 
+def yellow(r):
+    r.state.flag = "yellow"   # (no passing under a yellow)
+    return r
+
+
 def test_a_fast_bot_queues_behind_a_slow_one_without_driving_through_it(tmp_path):
-    slow, fast = racer(tmp_path, 90.0), racer(tmp_path, 150.0)
+    slow, fast = yellow(racer(tmp_path, 90.0)), yellow(racer(tmp_path, 150.0))
     for r, s in ((slow, 60.0), (fast, 10.0)):
         r.bot.path, r.bot.s, r.bot.parked = "fast", s, False
     field = [slow, fast]
@@ -70,6 +75,36 @@ def test_it_brakes_in_time_for_a_stopped_car_and_a_new_session_forgets_a_pending
     tightest = 1e9
     for _ in range(int(40 / DT)):
         fast.step(DT, [stopped, fast])
-        tightest = min(tightest, (stopped.bot.s - fast.bot.s) % stopped.bot.fast.total) if not fast.bot.in_pit else tightest
+        if not fast.bot.in_pit:   # (it may pass the stopped car beside it, so the distance is the real one, not along the line)
+            (ax, _, az, *_), (bx, _, bz, *_) = stopped.bot.pose(), fast.bot.pose()
+            tightest = min(tightest, math.hypot(ax - bx, az - bz))
     fast.reset()
-    assert tightest > 4.0 and fast.bot.parked and not fast.want_pit and fast.since_pit == 0.0
+    assert tightest > 2.2 and fast.bot.parked and not fast.want_pit and fast.since_pit == 0.0
+
+
+def test_a_fast_bot_passes_a_slow_one_beside_it_and_goes_back_to_its_line(tmp_path):
+    import test_pace_bot
+    slow, fast = racer(tmp_path, 90.0), racer(tmp_path, 150.0)
+    for r, s in ((slow, 60.0), (fast, 10.0)):
+        r.bot.path, r.bot.s, r.bot.parked = "fast", s, False
+    field, closest = [slow, fast], 1e9
+    for _ in range(int(150 / DT)):
+        for r in field:
+            r.step(DT, field)
+        (ax, _, az, *_), (bx, _, bz, *_) = slow.bot.pose(), fast.bot.pose()
+        closest = min(closest, math.hypot(ax - bx, az - bz))
+    assert fast.passes >= 1, "it passed"
+    assert closest > 2.2, f"it passed through the other car's side ({closest:.1f} m apart)"
+    assert abs(fast.bot.lateral) < 0.2 or fast._passing is not None, "back on its line (or on its way to pass again)"
+
+
+def test_it_does_not_pass_under_a_vsc_and_keeps_under_its_pace(tmp_path):
+    slow, fast = racer(tmp_path, 90.0), racer(tmp_path, 150.0)
+    for r, s in ((slow, 60.0), (fast, 10.0)):
+        r.bot.path, r.bot.s, r.bot.parked = "fast", s, False
+        r.state.flag, r.state.pace_kmh = "vsc", 70.0
+    for _ in range(int(60 / DT)):
+        for r in (slow, fast):
+            r.step(DT, [slow, fast])
+    assert fast.bot.lateral == 0.0 and fast.passes == 0
+    assert fast.kmh <= 70.0 * 0.97 + 1.0, fast.kmh

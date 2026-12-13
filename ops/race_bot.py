@@ -28,6 +28,31 @@ fc = pb.fc
 A_LAT, A_BRAKE, A_UP = 18.0, 8.0, 6.0   # m/s²: grip in a corner, braking and acceleration a driver uses (a road car on slicks would do more; this is a comfortable race pace)
 GAP_MIN, GAP_FAR = 12.0, 260.0          # m: the gap it keeps to the car in front, and the distance at which it starts to care (a car at rest ahead needs ~190 m to brake from 200 km/h)
 SAMPLE_M = 5.0
+SIDE_M = 1.8             # m: cars further apart than this sideways do not block each other (it can pass in the gap beside)
+PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead and at least PASS_DV km/h slower; it comes back once the car is behind
+PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
+YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
+JOIN_M = 12.0            # m of the car beside it that it still sees when it is coming back to its line
+
+
+class RaceState:
+    """What the race director shows: the flag and the pace of a VSC/FCY (`/api/csp/state`), polled once a second in a thread so the 18 Hz loop never waits. Without a website: always green."""
+
+    def __init__(self, base: str = "", server: int = 0):
+        self.base, self.server, self.flag, self.pace_kmh, self.stop = base.rstrip("/"), server, "green", 0.0, threading.Event()
+
+    def poll_once(self):
+        try:
+            with pb.urllib.request.urlopen(f"{self.base}/api/csp/state?server={self.server}", timeout=3) as r:
+                st = pb.json.loads(r.read())
+            self.flag, self.pace_kmh = st.get("flag") or "green", float(st.get("pace_kmh") or 0)
+        except Exception:   # noqa: BLE001 - the website being out leaves the last flag (a green after a yellow would be the worse mistake)
+            pass
+
+    def run(self):
+        while self.base and not self.stop.is_set():
+            self.poll_once()
+            self.stop.wait(1.0)
 
 
 def speed_profile(line, pace_kmh: float):
@@ -47,8 +72,11 @@ def speed_profile(line, pace_kmh: float):
 
 
 class RaceBot:
-    def __init__(self, bot: "pb.PaceBot", pace_kmh: float = 150.0, pit_every_s: float = 0.0, stop_s: float = 25.0):
+    def __init__(self, bot: "pb.PaceBot", pace_kmh: float = 150.0, pit_every_s: float = 0.0, stop_s: float = 25.0, state: "RaceState | None" = None):
         self.bot, self.pace, self.pit_every, self.stop_s = bot, pace_kmh, pit_every_s, stop_s
+        self.state = state or RaceState()
+        self.passes = 0   # overtakes finished (the car it was passing is behind)
+        self._passing = None
         self.limit = speed_profile(bot.fast, pace_kmh)
         bot.up, bot.down = A_UP * 3.6, A_BRAKE * 3.6
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
@@ -68,14 +96,44 @@ class RaceBot:
         b = self.bot
         i, n = int(b.s / b.fast.total * len(self.limit)), len(self.limit)
         v = min(self.pace, self.limit[i % n], self.limit[(i + 1) % n]) if b.path == "fast" else pb.PIT_KMH   # (the next sample too: the one it is in may be above what the next corner needs)
+        st = self.state
+        if b.path == "fast" and st.pace_kmh and st.flag in ("vsc", "fcy"):
+            v = min(v, st.pace_kmh * 0.97)   # (a little under the pace: the delta the hub measures must stay positive)
+        elif b.path == "fast" and st.flag == "yellow":
+            v = min(v, self.pace * YELLOW_FACTOR)
         for o in others:
             if o is self or o.bot.path != b.path:
                 continue
             gap = (o.bot.s - b.s) % b.fast.total if b.path == "fast" else o.bot.s - b.s
+            if b.path == "fast" and abs(o.bot.lateral - b.lateral) > SIDE_M and gap > JOIN_M:
+                continue   # (it is passing in the gap beside that car: it does not queue behind it)
             if 0 < gap < GAP_FAR:   # (a car just ahead; one that is behind is no business of ours)
                 free = max(0.0, gap - GAP_MIN)   # the speed from which it can still brake to the other's speed within the free gap (and to a stop beside it if it is at rest)
                 v = min(v, math.sqrt((o.kmh / 3.6) ** 2 + 2 * A_BRAKE * free) * 3.6 if free else o.kmh * 0.9)
         return v
+
+    def decide_pass(self, others):
+        """Moves over to the side when a clearly slower car is just ahead (never under a yellow, a VSC/FCY or in the pit lane) and back to the line once it is behind."""
+        b = self.bot
+        if b.path != "fast" or self.state.flag in ("yellow", "vsc", "fcy"):
+            b.lateral_goal, self._passing = 0.0, None
+            return
+        if self._passing is not None:
+            o = self._passing
+            gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
+            if gap < -JOIN_M * 1.5 or o.bot.path != "fast":
+                b.lateral_goal, self._passing = 0.0, None
+                self.passes += 1
+            return
+        for o in others:
+            if o is self or o.bot.path != "fast":
+                continue
+            gap = (o.bot.s - b.s) % b.fast.total
+            if 0 < gap < PASS_M and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV and abs(o.bot.lateral - b.lateral) < SIDE_M:
+                # (the side with room: the opposite of where that car is; left by default)
+                b.lateral_goal = PASS_SIDE if o.bot.lateral <= 0 else -PASS_SIDE
+                self._passing = o
+                return
 
     def step(self, dt: float, others=()):
         """One step; returns the lap time in ms when the line was crossed. The pit stop: after `pit_every` s of driving it comes in, waits `stop_s` s in its box and goes on."""
@@ -88,6 +146,7 @@ class RaceBot:
             if self.stopped_for >= self.stop_s:
                 self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
                 self.pits += 1
+        self.decide_pass(others)
         mode = "in" if self.want_pit else "lead"
         return b.step(dt, mode, max(0.1, self.target(others)) if mode == "lead" or b.path == "fast" else pb.PIT_KMH)   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
 
@@ -124,11 +183,15 @@ def main():
     ap.add_argument("--bots", nargs="+", required=True, help="guid:name:pace_kmh")
     ap.add_argument("--car", default="bmw_m3_e30")
     ap.add_argument("--password", default=os.environ.get("PACE_PASSWORD", ""), help="better as the PACE_PASSWORD variable: a command line is readable by every user of the machine")
+    ap.add_argument("--base", default="", help="the website: the bots then obey its flag (yellow, VSC, FCY)")
+    ap.add_argument("--server", type=int, default=0, help="the server id on the website")
     ap.add_argument("--pit-every", type=float, default=0.0)
     ap.add_argument("--stop", type=float, default=25.0)
     a = ap.parse_args()
     drivers, racers = [], []
     stop = threading.Event()
+    state = RaceState(a.base, a.server)
+    threading.Thread(target=state.run, daemon=True).start()
     try:
         for spec in a.bots:
             guid, name, kmh = spec.split(":")
@@ -137,11 +200,12 @@ def main():
             d.lights = True
             bot = pb.load_lines(a.content, d.track, d.track_config, a.lines)
             bot.grid(len(drivers) - 1)   # (each on its own grid place)
-            racers.append(RaceBot(bot, float(kmh), a.pit_every, a.stop))
+            racers.append(RaceBot(bot, float(kmh), a.pit_every, a.stop, state))
         drive_field(drivers, racers, stop)
     except KeyboardInterrupt:
         pass
     finally:
+        state.stop.set()
         for d in drivers:
             d.disconnect()
 

@@ -35,6 +35,7 @@ from pathlib import Path
 PC_UP, PC_DOWN, PIT_KMH = 5.0, 8.0, 80.0   # the hub's: km/h per second it may speed up / slow down, and the speed it comes into the pits at
 BRAKE_MAX, STOP_KMH = 25.0, 1.0   # coming in it follows a braking curve (constant PC_DOWN); only when it is above the curve it may slow down this fast (km/h per second, never a step); the speed it creeps the last metres at
 HZ = 18
+LATERAL_MPS = 1.2   # m/s a car moves sideways to pass or to let by (a lane change over ~2 s)
 BOX_SLIDE = 25.0   # metres before and after the box over which the car moves from the lane line to the box
 BOX_MAX_M = 40.0   # a box further than this from the pit lane line belongs to another layout
 NO_BOX_WAIT = 600.0   # s before looking again when the track has no box for this slot (joining and leaving every few seconds would fill the chat)
@@ -153,6 +154,7 @@ class PaceBot:
         self.path, self.s, self.top, self.parked = "pit", self.box, 0.0, True
         self.lap_s = 0.0   # seconds since the last line crossing
         self.laps = 0
+        self.lateral, self.lateral_goal = 0.0, 0.0   # m off the fast line, + = left of the direction of travel (ops/race_bot.py moves over to pass); eased at LATERAL_MPS
 
     def grid(self, slot: int, gap: float = GRID_GAP_M):
         """Its slot on the race grid (the game puts every car there at a race start: 0 = pole, `gap` metres apart, the first one just behind the line), still."""
@@ -185,6 +187,7 @@ class PaceBot:
                 d = (self.entry - self.s) % self.fast.total
                 goal = min(goal, math.sqrt((PIT_KMH / 3.6) ** 2 + 2 * PC_DOWN / 3.6 * d) * 3.6,
                            max(STOP_KMH, math.sqrt(2 * PC_DOWN / 3.6 * (d + self.box)) * 3.6))   # (and one that also stops it at its box: a short pit lane cannot do it from the pit speed)
+        self.lateral += max(-LATERAL_MPS * dt, min(LATERAL_MPS * dt, self.lateral_goal - self.lateral))
         self.top = min(goal, self.top + self.up * dt) if self.top < goal else max(goal, self.top - (self.down if lead else max(BRAKE_MAX, self.down)) * dt)
         move, prev = self.top / 3.6 * dt, self.s
         self.lap_s += dt
@@ -232,6 +235,8 @@ class PaceBot:
         if self.path == "pit" and self.box_offset:   # the lane line is the street: it slides sideways into the box over the last BOX_SLIDE m (ponytail: one offset per track, the box of this car is the middle of the pit line)
             k = self.box_offset * max(0.0, 1 - abs(self.s - self.box) / BOX_SLIDE)
             x, z = x - k * math.cos(yaw), z + k * math.sin(yaw)
+        if self.path != "pit" and self.lateral:   # beside the line (same sign as the box: + = left)
+            x, z = x - self.lateral * math.cos(yaw), z + self.lateral * math.sin(yaw)
         v = self.top / 3.6
         return x, y, z, yaw, (v * math.sin(yaw), 0.0, v * math.cos(yaw)), (self.s / line.total if line.closed else 0.0)
 
