@@ -23,3 +23,4 @@ Venv de pruebas: `../Assetto Corsa Comfotably Easy Server Starter/.venv/bin/pyth
 ## Registro
 (se añade debajo, una línea por hito)
 - 18:50 Rama creada; `kinematics.py` de Gemini revisado y con 4 tests verdes.
+- 19:20 Fase 1 hecha: Frame integrado en fake_client.update(), Spline.curvature, PaceBot.frame; bots (pace y race) lo usan; tests pace_bot/race_bot/kinematics/fake_client verdes.
