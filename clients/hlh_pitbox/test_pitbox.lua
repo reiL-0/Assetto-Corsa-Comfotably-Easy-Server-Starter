@@ -35,7 +35,11 @@ local function fresh()
   w64(av[1] + O.avatar_physics, at.car)
   local mine = ffi.cast('float*', ffi.cast('uint8_t*', at.car + O.car_pit)); for k = 0, 15 do mine[k] = ffi.cast('float*', ffi.cast('uint8_t*', av[1] + O.avatar_pit))[k] end
   local ps = ffi.cast('float*', ffi.cast('uint8_t*', at.pitstop + O.pitstop_pos)); ps[0], ps[1], ps[2] = 50, 0, 500
-  local env = { base = base, regions = function() local done; return function() if not done then done = true; return H, 32768 * 8 end end end }
+  -- the fake memory answers only inside the heap and the PE header, like ReadProcessMemory would: anything else FAILS (nil / false), it does not crash
+  local function inside(a, n) return (a >= H and a + n <= H + 32768 * 8) or (a >= base and a + n <= base + 0x400) end
+  local function read(a, n) if not inside(a, n) then return nil end; local b = ffi.new('uint8_t[?]', n); ffi.copy(b, ffi.cast('uint8_t*', a), n); return b end
+  local function write(a, src, n) if not inside(a, n) then return false end; ffi.copy(ffi.cast('uint8_t*', a), src, n); return true end
+  local env = { keep = { heap, pe }, base = base, read = read, write = write, regions = function() local done; return function() if not done then done = true; return H, 32768 * 8 end end end }
   return env, at, av, function(a) local f = ffi.cast('float*', ffi.cast('uint8_t*', a)); return { f[12], f[13], f[14] } end
 end
 
@@ -73,4 +77,8 @@ ok, why = P.take(env, 2); assert(not ok and why == 'sim several', tostring(why))
 env, at, av, pos = fresh(); P.forget()
 ffi.cast('uint64_t*', ffi.cast('uint8_t*', av[2]))[0] = 0   -- one car in the list that is not a CarAvatar
 ok, why = P.take(env, 2); assert(not ok and why:find('car avatar'), tostring(why)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'bad list: untouched')
+-- 4. a garbage pointer (a car list entry in unmapped memory) is a refusal, never a fault
+env, at, av, pos = fresh(); P.forget()
+ffi.cast('uint64_t*', ffi.cast('uint8_t*', at.sim + O.sim_cars))[0] = 0x7ffdeadbeef0   -- the vector starts in unmapped memory
+ok, why = P.take(env, 2); assert(not ok and why == 'cars vector' or why:find('car avatar'), tostring(why))
 print('pitbox ok')
