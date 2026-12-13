@@ -33,6 +33,8 @@ PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead 
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
 PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
+RELEASE_S = 5.0   # ... or this many seconds away at its speed
+RELEASE_M = 30.0   # m: a car coming down the pit lane this close before a box has the right of way over the one that wants to leave it
 RACE_SLIDE_M = 8.0   # m over which a race bot turns into its box
 EXIT_WATCH_M, EXIT_GAP_S = 60.0, 4.0   # it starts looking at the track this far before the pit exit, and wants this many seconds of free track behind the exit
 JOIN_M = 12.0            # m of the car beside it that it still sees when it is coming back to its line
@@ -162,9 +164,10 @@ class RaceBot:
         """Is there a car (on the fast line, near us along it) that is on that lateral place now or is moving to it?"""
         b = self.bot
         for o in others:
-            if o is self or o.bot.path != "fast":
+            os_ = None if o is self else fast_s_of(o)   # (a car of the pit lane that is on the track's width counts: its entry and exit run along the racing line)
+            if os_ is None:
                 continue
-            gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
+            gap = (os_ - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
             if abs(gap) < JOIN_M * 1.5 and (abs(o.bot.lateral - side) < SIDE_M or abs(o.bot.lateral_goal - side) < SIDE_M):
                 return True
         return False
@@ -175,6 +178,11 @@ class RaceBot:
             self.bot.lateral_goal = 0.0
         else:
             self.bot.lateral_goal = self.bot.lateral
+
+    def _release_blocked(self, others) -> bool:
+        """Is a moving car of the pit lane about to pass this box (it is within RELEASE_M before it, or just beside it)? Then the one in the box does not pull out in front of it."""
+        b = self.bot
+        return any(o is not self and o.bot.path == "pit" and not o.bot.parked and -4.0 < b.box - o.bot.s < max(RELEASE_M, o.kmh / 3.6 * RELEASE_S) for o in others)
 
     def decide_pass(self, others):
         """Moves over to the side when a clearly slower car is just ahead (never under a yellow, a VSC/FCY or in the pit lane) and back to the line once it is behind."""
@@ -188,9 +196,10 @@ class RaceBot:
             return
         if self._passing is not None:
             o = self._passing
-            gap = (o.bot.s - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
+            os_ = fast_s_of(o) if o in others else None
+            gap = 0.0 if os_ is None else (os_ - b.s + b.fast.total / 2) % b.fast.total - b.fast.total / 2   # (signed: + ahead, - behind)
             bend = max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 20.0, 40.0)) > PASS_MAX_CURV * 2
-            if o not in others or o.bot.path != "fast" or gap > PASS_M * 2 or (bend and gap > 0):   # (it went into the pits, left, pulled away, or a bend is coming before it got by: no pass was made)
+            if os_ is None or gap > PASS_M * 2 or (bend and gap > 0):   # (it went into the pits, left, pulled away, or a bend is coming before it got by: no pass was made)
                 self._passing = None
                 self._back_to_line(others)
             elif gap < -JOIN_M * 1.5:
@@ -203,8 +212,9 @@ class RaceBot:
             return
         if max(abs(b.fast.curvature(b.s + d)) for d in (0.0, 25.0, 50.0, 75.0)) > PASS_MAX_CURV:   # (a driver starts a pass on a straight or in a braking zone, not in the middle of a bend)
             return
-        for o in sorted((o for o in others if o is not self and o.bot.path == "fast"), key=lambda o: (o.bot.s - b.s) % b.fast.total):   # nearest ahead first
-            gap = (o.bot.s - b.s) % b.fast.total
+        seen = [(fast_s_of(o), o) for o in others if o is not self]
+        for os_, o in sorted(((q, o) for q, o in seen if q is not None), key=lambda t: (t[0] - b.s) % b.fast.total):   # nearest ahead first
+            gap = (os_ - b.s) % b.fast.total
             closing = max(0.0, (self.kmh - o.kmh) / 3.6)
             if 0 < gap < PASS_M + closing * 1.5 and self.kmh - o.kmh >= -1.0 and o.kmh < self.pace - PASS_DV and abs(o.bot.lateral - b.lateral) < SIDE_M:   # (the faster the closing, the sooner it must start moving over)
                 side = PASS_SIDE if o.bot.lateral <= 0 else -PASS_SIDE   # (the opposite of where that car is; left by default)
@@ -231,6 +241,8 @@ class RaceBot:
             if self.stopped_for >= self.stop_s:
                 self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
                 self.pits += 1
+        if b.in_pit and b.parked and not self.want_pit and self._release_blocked(others):   # (a car in the lane is coming up to this box: unsafe release, it waits; after the stop timer, which is what lets it go)
+            return b.step(dt, "wait", 0.0)
         self.decide_pass(others)
         mode = "in" if self.want_pit else "lead"
         return b.step(dt, mode, max(0.1, self.target(others)))   # (never 0: PaceBot reads a 0 «in» as «go in at the pit speed», through the car in front)
