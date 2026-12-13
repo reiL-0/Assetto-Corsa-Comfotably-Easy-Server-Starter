@@ -1,0 +1,88 @@
+
+STRUCT /acs.pdb/Car size=16032
+  +0xc  powerClassIndex  float (4)
+  +0x28  evOnControlsProviderChanged  Event<OnControlsProviderChanged> (24)
+  +0xe8  carHalfWidth  float (4)
+  +0xec  userFFGain  float (4)
+  +0x128  rigidAxle  IRigidBody * (8)
+  +0x290  colliderManager  CarColliderManager (128)
+  +0x3238  physicsGUID  uint (4)
+  +0x3a18  lapInvalidator  LapInvalidator (32)
+  +0x3d3c  meshColliderBodyMatrix  mat44f (64)
+  +0x3d80  controlsProvider  ICarControlsProvider * (8)
+  +0x3df4  ridePickupPoint  vec3f[2] (24)
+  +0x3e80  gridPosition  vec3f (12)
+  +0x3e8c  hasGridPosition  bool (1)
+
+STRUCT /acs.pdb/Sim size=720
+  +0xc0  evOnNewSession  Event<OnNewSessionEvent> (24)
+  +0x138  skidMarkNode  Node * (8)
+  +0x168  drivingAidsManager  DrivingAssistManager * (8)
+  +0x220  focusedCarIndex  uint (4)
+  +0x260  endSessionDisplayer  EndSessionDisplayer * (8)
+
+STRUCT /acs.pdb/CarAvatar size=4768
+  +0xe20  skidMarkBuffers  SkidMarkBuffer *[4] (32)
+  +0x1008  netCarStateProvider  NetCarStateProvider * (8)
+  +0x105c  userFFGain  float (4)
+  +0x1070  meshCollider  Node * (8)
+  +0x1158  guid  int (4)
+  +0x1170  lastSkidPosition  vec3f[4] (48)
+  +0x11b8  physicsStateProvider  ICarPhysicsStateProvider * (8)
+  +0x11c1  hideArmsInCockpit  bool (1)
+  +0x11c2  hideSteer  bool (1)
+  +0x11f0  physicsCarStateProvider  unique_ptr<PhysicsCarStateProvider,std::default_delete<PhysicsCarStateProvider>_> (8)
+  +0x1248  nonReplayPhysicsStateProvider  ICarPhysicsStateProvider * (8)
+  +0x1258  currentTyreCompoundIndex  int[4] (16)
+  +0x127c  currentERSPowerIndex  int (4)
+
+STRUCT /acs.pdb/DriverInfo size=128
+  +0x0  name  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x20  team  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x40  nationality  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x60  nationCode  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+
+STRUCT /acs.pdb/CarRaceInfo size=40
+  +0x0  _padding_  longlong (8)
+  +0x8  car  CarAvatar * (8)
+  +0x10  spawnPositionIndex  map<std::basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_>,int,std::less<std::basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_>_>,std::allocator<std::pair<std::basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_>_const_,int>_>_> (16)
+  +0x20  raceManager  RaceManager * (8)
+
+STRUCT /acs.pdb/ACClient size=67608
+  +0x70  evOnOnlineNewSession  Event<RemoteSession> (24)
+  +0x88  evOnOnlineEndSession  Event<RemoteSessionResume> (24)
+  +0x1f8  guid  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x238  playerCarMD5  vector<unsigned_char,std::allocator<unsigned_char>_> (24)
+  +0x330  sessionResultsGT  RemoteSessionResult (112)
+  +0x440  sessionID  uchar (1)
+  +0x460  pakSequenceIndex  uchar (1)
+  +0x104f0  currentSession  RemoteSession (64)
+  +0x10540  sessions  vector<RemoteSession,std::allocator<RemoteSession>_> (24)
+  +0x10580  lastSessionCheckTime  double (8)
+  +0x105f1  hasPlayerFinished  bool (1)
+  +0x10604  invertedGridPositions  int (4)
+  +0x10608  localCarCurrentSplits  vector<unsigned_int,std::allocator<unsigned_int>_> (24)
+  +0x10620  localCarBestSplits  vector<unsigned_int,std::allocator<unsigned_int>_> (24)
+  +0x10658  localCarLaps  vector<Lap,std::allocator<Lap>_> (24)
+  +0x10670  localCarBestLap  uint (4)
+  +0x10674  instanceLocalCarBestLap  uint (4)
+  +0x10678  localCarLastLap  Lap (72)
+  +0x106c1  playerIsSpectator  bool (1)
+  +0x107e8  endSession  ClientEndSession (12)
+
+STRUCT /acs.pdb/NetCarStateProvider size=5560
+  +0x78  sessionID  uchar (1)
+  +0x10c  guid  int (4)
+  +0x6b8  rayCastProvider  IRayTrackCollisionProvider * (8)
+  +0x1288  colliderModel  unique_ptr<Node,std::default_delete<Node>_> (8)
+  +0x1458  tyreLocalRotation  mat44f[4] (256)
+
+STRUCT /acs.pdb/ClientRemoteCarDef size=216
+  +0x0  model  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x20  config  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x40  skin  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x60  driverName  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0x80  team  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0xa0  nationCode  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_> (32)
+  +0xc0  sessionID  uchar (1)
+  +0xc4  damageZoneLevel  float[5] (20)

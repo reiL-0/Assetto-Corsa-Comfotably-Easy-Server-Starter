@@ -1,0 +1,11 @@
+lfanew 0x148
+TimeDateStamp 0x5a55e7a8
+SizeOfImage 0x15e1000
+Checksum 0x0
+DllCharacteristics 0x8160
+??_7ACClient@@6B@  at 1404a90b8  first_qword=0x14003ed00
+??_7PitStop@@6B@  at 1404b7950  first_qword=0x1400a81a0
+??_7CarAvatar@@6B@  at 1404be5e8  first_qword=0x1400cf930
+??_7Sim@@6BGameObject@@@  at 1404d8010  first_qword=0x140196130
+??_7Sim@@6BIKeyEventListener@@@  at 1404d8048  first_qword=0x14019a940
+??_7Car@@6B@  at 1404f6eb0  first_qword=0x14026ec50

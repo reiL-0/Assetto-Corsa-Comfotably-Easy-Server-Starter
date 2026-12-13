@@ -1,0 +1,182 @@
+MD5 55ec9cc371b92087165652676fcd5803
+ImageBase 140000000
+
+STRUCT /acs.pdb/Car size=16032
+  +0x138  ksPhysics  PhysicsEngine * (8 bytes)
+  +0x140  controls  CarControls (52 bytes)
+  +0x290  colliderManager  CarColliderManager (128 bytes)
+  +0x3a90  pitPosition  mat44f (64 bytes)
+  +0x3c80  bounds  CarCollisionBounds (40 bytes)
+  +0x3d80  controlsProvider  ICarControlsProvider * (8 bytes)
+  +0x3e6c  pitTimings  PitStopTimings (20 bytes)
+
+STRUCT /acs.pdb/Sim size=720
+  +0x60  evNewCarLoaded  Event<OnNewCarLoadedEvent> (24 bytes)
+  +0x130  carsNode  CarNodeSorter * (8 bytes)
+  +0x150  track  TrackAvatar * (8 bytes)
+  +0x1c8  client  ACClient * (8 bytes)
+  +0x1d0  pitStop  PitStop * (8 bytes)
+  +0x208  cars  vector<CarAvatar_*,std::allocator<CarAvatar_*>_> (24 bytes)
+  +0x230  simScreen  SimScreen * (8 bytes)
+
+STRUCT /acs.pdb/CarAvatar size=4768
+  +0x130  sim  Sim * (8 bytes)
+  +0x268  physicsState  CarPhysicsState (2928 bytes)
+  +0xe18  carAudioFMOD  CarAudioFMOD * (8 bytes)
+  +0xe40  physicsInfo  CarPhysicsInfo (320 bytes)
+  +0xfc8  cameras  vector<CameraCarDefinition,std::allocator<CameraCarDefinition>_> (24 bytes)
+  +0x1008  netCarStateProvider  NetCarStateProvider * (8 bytes)
+  +0x1010  lodManager  CarLodManager * (8 bytes)
+  +0x1078  pitPosition  mat44f (64 bytes)
+  +0x1168  physics  Car * (8 bytes)
+  +0x11b8  physicsStateProvider  ICarPhysicsStateProvider * (8 bytes)
+  +0x11c8  raceInfo  CarRaceInfo (40 bytes)
+  +0x11f0  physicsCarStateProvider  unique_ptr<PhysicsCarStateProvider,std::default_delete<PhysicsCarStateProvider>_> (8 bytes)
+  +0x1248  nonReplayPhysicsStateProvider  ICarPhysicsStateProvider * (8 bytes)
+  +0x1268  carAnimations  CarAnimations * (8 bytes)
+
+STRUCT /acs.pdb/CarRaceInfo size=40
+  +0x8  car  CarAvatar * (8 bytes)
+
+STRUCT /acs.pdb/PitStop size=576
+  +0x58  evPitStopCommit  Event<PitStopStart> (24 bytes)
+  +0x88  strategies  vector<PitStopStrategy,std::allocator<PitStopStrategy>_> (24 bytes)
+  +0xc8  avatar  CarAvatar * (8 bytes)
+  +0xd0  sim  Sim * (8 bytes)
+  +0xe0  pitPosition  vec3f (12 bytes)
+  +0x120  state  PitStopState (4 bytes)
+  +0x150  fuelControl  PitStopFuel * (8 bytes)
+
+STRUCT /acs.pdb/NetCarStateProvider size=5560
+  +0x178  p2p  NetCarPushToPass (20 bytes)
+  +0x19c  qos  NetCarQoS (8 bytes)
+  +0x1a8  client  ACClient * (8 bytes)
+  +0x3f0  netStates  NetCarState[3] (408 bytes)
+  +0x6e8  state  CarPhysicsState (2928 bytes)
+  +0x1290  pitPosition  mat44f (64 bytes)
+  +0x13f0  incomingStateQueue  concurrent_queue<NetCarState,std::allocator<NetCarState>_> (40 bytes)
+  +0x1418  stateCache  vector<CarPhysicsState,std::allocator<CarPhysicsState>_> (24 bytes)
+  +0x1558  avatar  CarAvatar * (8 bytes)
+
+STRUCT /acs.pdb/NetCarStateProviderDef size=224
+  +0x0  client  ACClient * (8 bytes)
+  +0xa0  pitPosition  mat44f (64 bytes)
+
+STRUCT /acs.pdb/CarAvatar.conflict size=4776
+  +0x130  sim  Sim * (8 bytes)
+  +0x268  physicsState  CarPhysicsState (2928 bytes)
+  +0xe18  carAudioFMOD  CarAudioFMOD * (8 bytes)
+  +0xe40  physicsInfo  CarPhysicsInfo (320 bytes)
+  +0xfc8  cameras  vector<CameraCarDefinition,std::allocator<CameraCarDefinition>_> (24 bytes)
+  +0x1008  netCarStateProvider  NetCarStateProvider * (8 bytes)
+  +0x1010  lodManager  CarLodManager * (8 bytes)
+  +0x1078  pitPosition  mat44f (64 bytes)
+  +0x1168  physics  Car * (8 bytes)
+  +0x11b8  physicsStateProvider  ICarPhysicsStateProvider * (8 bytes)
+  +0x11c8  raceInfo  CarRaceInfo (40 bytes)
+  +0x11f0  physicsCarStateProvider  unique_ptr<PhysicsCarStateProvider,std::default_delete<PhysicsCarStateProvider>_> (8 bytes)
+  +0x1248  nonReplayPhysicsStateProvider  ICarPhysicsStateProvider * (8 bytes)
+  +0x1270  carAnimations  CarAnimations * (8 bytes)
+
+GLOBALS (roots of the pointer chain)
+  1404a90b8  ??_7ACClient@@6B@  pointer[6]  refs=0
+  1404a95f0  ??_C@_0BM@GDJLHMHF@ACClient?3?3?5ACP_AUTH_FAILED?6?$AA@  TerminatedCString  refs=0
+  1404a95f0  s_ACClient::_ACP_AUTH_FAILED_  TerminatedCString  refs=1
+  1404a9670  ??_C@_0CF@MEMJLKOK@ACClient?3?3?5ACP_UNSUPPORTED_PROTO@  TerminatedCString  refs=0
+  1404a9670  s_ACClient::_ACP_UNSUPPORTED_PROTO  TerminatedCString  refs=1
+  1404a9728  ??_C@_0BP@OFBCFIJA@ACClient?3?3?5ACP_WRONG_PASSWORD?6?$AA@  TerminatedCString  refs=0
+  1404a9728  s_ACClient::_ACP_WRONG_PASSWORD_  TerminatedCString  refs=1
+  1404a97a8  ??_C@_0BM@MJHPOIME@ACClient?3?3?5ACP_BLACKLISTED?6?$AA@  TerminatedCString  refs=0
+  1404a97a8  s_ACClient::_ACP_BLACKLISTED_  TerminatedCString  refs=1
+  1404a9888  ??_C@_0CD@GPBEAJPM@ACClient?3?3?5ACP_NO_SLOTS_AVAILABL@  TerminatedCString  refs=0
+  1404a9888  s_ACClient::_ACP_NO_SLOTS_AVAILABL  TerminatedCString  refs=1
+  1404a9908  ??_C@_0BL@GGIMGPCD@ACClient?3?3?5server?5replied?6?$AA@  TerminatedCString  refs=0
+  1404a9908  s_ACClient::_server_replied_  TerminatedCString  refs=1
+  1404a9e68  ??_C@_0DN@GPBGLGJD@ACCLIENT?5ERROR?3?5UNEXPECTED?5ACP_C@  TerminatedCString  refs=0
+  1404a9e68  s_ACCLIENT_ERROR:_UNEXPECTED_ACP_C  TerminatedCString  refs=1
+  1404a9f80  ??_C@_0CD@PKEBIDNF@ACCLIENT?5ERROR?3?5UNEXPECTED?5PACKE@  TerminatedCString  refs=0
+  1404a9f80  s_ACCLIENT_ERROR:_UNEXPECTED_PACKE  TerminatedCString  refs=1
+  1404aa000  ??_C@_0DL@BGECJNNH@ACCLIENT?5ERROR?3?5TIMEDOUT?5WAITING@  TerminatedCString  refs=0
+  1404aa000  s_ACCLIENT_ERROR:_TIMEDOUT_WAITING  TerminatedCString  refs=1
+  1404aa6a0  ??_C@_0ED@BJIKOOEI@ERROR?3?5ACClient?5CRITICAL?5ERROR?5?3@  TerminatedCString  refs=0
+  1404aa6a0  s_ERROR:_ACClient_CRITICAL_ERROR_:  TerminatedCString  refs=2
+  1404aaa30  ??_C@_0CF@LNDEMBJB@ACClient?5WRONG?5WAY?5?3?3?5SHUTTING?5D@  TerminatedCString  refs=0
+  1404aaa30  s_ACClient_WRONG_WAY_::_SHUTTING_D  TerminatedCString  refs=1
+  1404aac38  ??_C@_0BI@NDNIIKEJ@ACClient?3?3onPhysicsStep?$AA@  TerminatedCString  refs=0
+  1404aac38  s_ACClient::onPhysicsStep  TerminatedCString  refs=1
+  1404abdc0  ??_7ACClientVotingManager@@6B@  pointer[6]  refs=0
+  1404b2778  ??_C@_0DA@JABOEICB@Kunos?5Simulazioni?5DirectInput?5co@  TerminatedCString  refs=0
+  1404b2778  s_Kunos_Simulazioni_DirectInput_co  TerminatedCString  refs=1
+  1404b3f58  u_SIMPLE_LABEL  unicode  refs=2
+  1404c5ef0  ??_C@_0CN@JHLCNFLH@Kunos?5Simulazioni?5Keyboard?5contr@  TerminatedCString  refs=0
+  1404c5ef0  s_Kunos_Simulazioni_Keyboard_contr  TerminatedCString  refs=1
+  1404d6208  ??_7SimScreen@@6B@  pointer[6]  refs=0
+  1404d6238  u_SIM_SCREEN  unicode  refs=1
+  1404d6280  u_ACS_SIM  unicode  refs=1
+  1404d6700  u_AssettoCorsa,_Kunos_Simulazioni  unicode  refs=1
+  1404d8010  ??_7Sim@@6BGameObject@@@  pointer[6]  refs=0
+  1404d8048  ??_7Sim@@6BIKeyEventListener@@@  pointer[2]  refs=0
+  1404d8058  u_Sim::Sim  unicode  refs=1
+  1404d80b0  u_SIM_GAME_SCREEN  unicode  refs=1
+  1404e0fa0  ??_C@_0CL@NGPPJCF@Kunos?5Simulazioni?5Joypad?5control@  TerminatedCString  refs=0
+  1404e0fa0  s_Kunos_Simulazioni_Joypad_control  TerminatedCString  refs=1
+  1404f5b48  ??_C@_0DE@JKKEEJCO@?$CK?$CK?$CK?$CK?$CK?$CK?$CK?$CK?5Kunos?5Simulazioni?5Physi@  TerminatedCString  refs=0
+  1404f5b48  s_********_Kunos_Simulazioni_Physi  TerminatedCString  refs=1
+  140512a48  ??_7dxSimpleSpace@@6B@  pointer[11]  refs=0
+  140523750  s__VignetteSim_140523750  string  refs=1
+  140524898  s_fParam_VignetteSimulate_140524898  string  refs=1
+  140524ec0  s_tech_BrightPassT1_VignetteSimula_140524ec0  string  refs=1
+  140524ef0  s_tech_BrightPassT1_VignetteSimula_140524ef0  string  refs=1
+  140524f30  s_tech_BrightPassT1_VignetteSimula_140524f30  string  refs=1
+  1414158d0  u_SimBold_1414158d0  unicode  refs=1
+  1414158e0  u_SimOblique_1414158e0  unicode  refs=1
+  141418e90  ??_C@_0CG@JCPDEFLK@Kunos?5Simulazioni?3?5CRITICAL?5ERRO@  TerminatedCString  refs=0
+  141418e90  s_Kunos_Simulazioni:_CRITICAL_ERRO  TerminatedCString  refs=47
+  14141aa40  ??_R4ACClient@@6B@  RTTICompleteObjectLocator  refs=0
+  14141aa68  ??_R3ACClient@@8  RTTIClassHierarchyDescriptor  refs=0
+  14141aa80  ??_R2ACClient@@8  RTTIBaseClassDescriptor *32 __((image-base-relative))[2]  refs=0
+  14141aa98  ??_R1A@?0A@EA@ACClient@@8  RTTIBaseClassDescriptor  refs=0
+  14141c178  ??_R4ACClientVotingManager@@6B@  RTTICompleteObjectLocator  refs=0
+  14141c1a0  ??_R3ACClientVotingManager@@8  RTTIClassHierarchyDescriptor  refs=0
+  14141c1b8  ??_R2ACClientVotingManager@@8  RTTIBaseClassDescriptor *32 __((image-base-relative))[2]  refs=0
+  14141c1d0  ??_R1A@?0A@EA@ACClientVotingManager@@8  RTTIBaseClassDescriptor  refs=0
+  14142c018  ??_R4SimScreen@@6B@  RTTICompleteObjectLocator  refs=0
+  14142c040  ??_R3SimScreen@@8  RTTIClassHierarchyDescriptor  refs=0
+  14142c058  ??_R2SimScreen@@8  RTTIBaseClassDescriptor *32 __((image-base-relative))[2]  refs=0
+  14142c070  ??_R1A@?0A@EA@SimScreen@@8  RTTIBaseClassDescriptor  refs=0
+  14142c8b8  ??_R4Sim@@6BGameObject@@@  RTTICompleteObjectLocator  refs=0
+  14142c8e0  ??_R3Sim@@8  RTTIClassHierarchyDescriptor  refs=0
+  14142c8f8  ??_R2Sim@@8  RTTIBaseClassDescriptor *32 __((image-base-relative))[3]  refs=0
+  14142c918  ??_R1A@?0A@EA@Sim@@8  RTTIBaseClassDescriptor  refs=0
+  14142c968  ??_R4Sim@@6BIKeyEventListener@@@  RTTICompleteObjectLocator  refs=0
+  141441690  ??_R4dxSimpleSpace@@6B@  RTTICompleteObjectLocator  refs=0
+  1414416b8  ??_R3dxSimpleSpace@@8  RTTIClassHierarchyDescriptor  refs=0
+  1414416d0  ??_R2dxSimpleSpace@@8  RTTIBaseClassDescriptor *32 __((image-base-relative))[4]  refs=0
+  1414416f8  ??_R1A@?0A@EA@dxSimpleSpace@@8  RTTIBaseClassDescriptor  refs=0
+  14150b920  _CT??_R0?AV?$_String_val@U?$_Simple_types@D@std@@@std@@@832  undefined  refs=0
+  14151aa50  ?acVersionString@Sim@@2V?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@A  basic_string<wchar_t,std::char_traits<wchar_t>,std::allocator<wchar_t>_>  refs=0
+  141524528  ??_R0?AVACClient@@@8  TypeDescriptor  refs=0
+  141524528  class_ACClient_`RTTI_Type_Descriptor'  TypeDescriptor  refs=4
+  141526230  ??_R0?AVACClientVotingManager@@@8  TypeDescriptor  refs=0
+  141526230  class_ACClientVotingManager_`RTTI_Type_Descriptor'  TypeDescriptor  refs=2
+  141527138  ??_R0?AVSim@@@8  TypeDescriptor  refs=0
+  141527138  class_Sim_`RTTI_Type_Descriptor'  TypeDescriptor  refs=5
+  14153d028  ??_R0?AVSimScreen@@@8  TypeDescriptor  refs=0
+  14153d028  class_SimScreen_`RTTI_Type_Descriptor'  TypeDescriptor  refs=2
+  141546170  ??_R0?AV?$_String_val@U?$_Simple_types@D@std@@@std@@@8  TypeDescriptor  refs=0
+  141546170  class_std::_String_val<struct_std::_Simple_types<char>_>_`RTTI_Type_Descriptor'  TypeDescriptor  refs=0
+  1415577a0  ??_R0?AUdxSimpleSpace@@@8  TypeDescriptor  refs=0
+  1415577a0  struct_dxSimpleSpace_`RTTI_Type_Descriptor'  TypeDescriptor  refs=2
+  141559990  __imp_PyRun_SimpleStringFlags  pointer64  refs=5
+  141559c12  ?benchmarkMode@Sim@@2_NA  bool  refs=0
+  141559c13  ?forceOnline@Sim@@2_NA  bool  refs=0
+  14155c080  ?m_ahtkStorageKeys@COdeTls@@0PAU?$CTypeSimpleWrapper@PEAU?$CTypeSimpleWrapper@PEAX$00@odeou@@$0A@@odeou@@A  CTypeSimpleWrapper<odeou::CTypeSimpleWrapper<void*___ptr64,1>*___ptr64,0> *  refs=0
+  14155c080  m_ahtkStorageKeys  CTypeSimpleWrapper<odeou::CTypeSimpleWrapper<void*___ptr64,1>*___ptr64,0> *  refs=28
+  ff0000179c  IsImpersonating  dword  refs=0
+
+WHO WRITES pitPosition: functions that call setSpawnPositionIndex / getSpawnPosition
+  1400d3730  CarAvatar::getSpawnPositionIndex  callers=8
+  1400da760  CarAvatar::setSpawnPositionIndex  callers=11
+  1400e8050  CarRaceInfo::getSpawnPositionIndex  callers=6
+  1400e84a0  CarRaceInfo::setSpawnPositionIndex  callers=2
+  1401c8200  TrackAvatar::getSpawnPosition  callers=14
