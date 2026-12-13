@@ -103,6 +103,7 @@ class FakeDriver:
         self._norm = 0.0
         self._t0 = time.monotonic()
         self._rx = b""
+        self.others: dict[int, tuple] = {}    # car id -> (monotonic, x, y, z) of the last position the server relayed for it (what the game draws the other cars from)
 
     # -- what the real client decides from what it received --------------------------------------------------------
     @property
@@ -250,6 +251,8 @@ class FakeDriver:
                 continue
             except OSError:
                 return
+            if pak and pak[0] == POSITION_UPDATE and len(pak) >= 21:   # a car of the others: [0x46][car id][7 bytes of seq/time][x y z]...
+                self.others[pak[1]] = (time.monotonic(), *struct.unpack_from("<3f", pak, 9))
             if pak and pak[0] == PING and len(pak) >= 5:     # answer the pings like the game does (unanswered, the server's ping of this car is stale and the others extrapolate it far ahead)
                 try:
                     self.udp.send(bytes([PONG]) + pak[1:5] + struct.pack("<I", int((time.monotonic() - self._t0) * 1000)))

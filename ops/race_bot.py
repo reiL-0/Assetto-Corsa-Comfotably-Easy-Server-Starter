@@ -24,6 +24,10 @@ pb = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault("pace_bot", pb)
 _spec.loader.exec_module(pb)
 fc = pb.fc
+_g = importlib.util.spec_from_file_location("ghosts", Path(__file__).resolve().parent / "ghosts.py")   # (the same way: this script runs alone beside its neighbours)
+gh = importlib.util.module_from_spec(_g)
+sys.modules.setdefault("ghosts", gh)
+_g.loader.exec_module(gh)
 
 A_LAT, A_BRAKE, A_UP = 18.0, 8.0, 6.0   # m/s²: grip in a corner, braking and acceleration a driver uses (a road car on slicks would do more; this is a comfortable race pace)
 GAP_MIN, GAP_FAR = 12.0, 260.0          # m: the gap it keeps to the car in front, and the distance at which it starts to care (a car at rest ahead needs ~190 m to brake from 200 km/h)
@@ -50,12 +54,18 @@ class RaceState:
 
     def __init__(self, base: str = "", server: int = 0):
         self.base, self.server, self.flag, self.pace_kmh, self.stop = base.rstrip("/"), server, "green", 0.0, threading.Event()
+        self.raw: dict = {}   # the whole state the hub reads (what a driver's screen shows: the pace car, the hold of the start, the caution...)
+        self.free_pass = None   # the car (its slot) the caution gives the free pass to: it passes the pace car on the outside and goes to the back of the line
+        self.pace_car_kmh = 0.0
+        self.pace_lead = False   # the pace car is out leading the field (a formation lap, a caution): nobody passes it unless the director says so
 
     def poll_once(self):
         try:
             with pb.urllib.request.urlopen(f"{self.base}/api/csp/state?server={self.server}", timeout=3) as r:
                 st = pb.json.loads(r.read())
             self.flag, self.pace_kmh = st.get("flag") or "green", float(st.get("pace_kmh") or 0)
+            self.raw, self.pace_lead = st, (st.get("pacecar") or {}).get("mode") == "lead"
+            self.free_pass, self.pace_car_kmh = (st.get("caution") or {}).get("free_pass"), float((st.get("pacecar") or {}).get("kmh") or 0)
         except Exception:   # noqa: BLE001 - the website being out leaves the last flag (a green after a yellow would be the worse mistake)
             pass
 
@@ -123,6 +133,7 @@ class RaceBot:
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
         self.pits = 0
         self.emergency = False
+        self.car_id = None   # its slot on the server (what the caution's free pass names)
         self.brake_k = 1.0   # how hard this driver brakes against the standard (a test of a car that brakes twice as hard as the others expect)
 
     def start_race(self, wait_s: float, grid_slot: int | None = None):
@@ -142,6 +153,10 @@ class RaceBot:
     def kmh(self) -> float:
         return self.bot.top
 
+    def has_free_pass(self) -> bool:
+        """The caution names this car for the free pass: the one lapped car that goes on past the pace car, out of the line, to the back of it."""
+        return self.car_id is not None and self.state.free_pass == self.car_id and self.state.pace_lead
+
     def target(self, others) -> float:
         """The speed it wants now: the pace, the corner, and the car in front (never closer than GAP_MIN: it adapts to its speed and eases off when it is near)."""
         b = self.bot
@@ -153,7 +168,7 @@ class RaceBot:
         if b.path == "fast" and flag in ("vsc", "fcy"):
             v = min(v, st.pace_kmh * 0.97 if st.pace_kmh else self.pace * 0.5)   # (a little under the pace: the delta the hub measures must stay positive; no pace read yet: slow, never full speed)
         elif b.path == "fast" and flag in ("yellow", "checkered"):
-            v = min(v, self.pace * YELLOW_FACTOR)
+            v = min(v, self.pace * YELLOW_FACTOR) if not self.has_free_pass() else min(v, max(self.state.pace_car_kmh, 80.0) * 1.3)   # (the free pass car goes faster than the pace car: it has to get past it)
         if b.path == "pit" and not self.want_pit and not b.parked:   # leaving the pit lane: it waits at the exit for a gap in the cars coming down the track (a car in the pits has no right of way)
             to_exit = b.merge_s - b.s   # (it waits where the lane joins the track's width, not at its very end: from there it would be a stopped car on the racing line)
             if to_exit < EXIT_WATCH_M and any(0 < (b.exit - o.bot.s) % b.fast.total < EXIT_GAP_S * max(o.kmh, 60.0) / 3.6 + 30.0 for o in others if o is not self and o.bot.path == "fast"):
@@ -240,7 +255,7 @@ class RaceBot:
         """Moves over to the side when a clearly slower car is just ahead (never under a yellow, a VSC/FCY or in the pit lane) and back to the line once it is behind."""
         b = self.bot
         flag = self.state.flag
-        neutral = flag in ("yellow", "vsc", "fcy")   # (no passing... except round a car that is stopped or crawling: the steward's judge does not count that as a pass either, and a field that waits behind it until the green is a race that never moves)
+        neutral = (flag in ("yellow", "vsc", "fcy") or self.state.pace_lead) and not self.has_free_pass()   # (no passing... except round a car that is stopped or crawling: the steward's judge does not count that as a pass either, and a field that waits behind it until the green is a race that never moves)
         if neutral and not (self._passing is not None and self._passing.kmh < OBSTACLE_KMH) and not self._obstacle_ahead(others):
             neutral_block = True
         else:
@@ -327,9 +342,11 @@ def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event, wai
     """One loop for every bot of the process (each its own connection): they see each other, which is what the following needs."""
     t = time.monotonic()
     kins = [pb.kinematics.Kinematics() for _ in racers]
+    seen: dict = {}   # the cars of other processes (the pace car, humans) as ghosts: the bots follow and queue behind them like behind any car
     while not stop.is_set():
         now = time.monotonic()
         dt, t = now - t, now
+        field = racers + gh.update(seen, drivers, racers[0].bot.fast, racers[0].bot.pit, now)
         for d, r, kin in zip(drivers, racers, kins):
             if d.new_sessions != getattr(d, "_seen", d.new_sessions):
                 if d.session_type == fc.RACE and d.grid_slot is not None:   # a race: on its grid place, brake held for the countdown of the server (WAIT_TIME), then the lights
@@ -337,7 +354,8 @@ def drive_field(drivers: list, racers: list[RaceBot], stop: threading.Event, wai
                 else:
                     r.reset()
             d._seen = d.new_sessions
-            lap = r.step(dt, racers)
+            r.car_id = d.session_id
+            lap = r.step(dt, field)
             x, y, z, yaw, vel, norm = r.bot.pose()
             d.set_speed(r.bot.top)
             d.pitch = r.bot.pitch()

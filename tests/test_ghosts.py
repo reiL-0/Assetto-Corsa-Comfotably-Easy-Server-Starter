@@ -1,0 +1,85 @@
+"""ops/ghosts.py + the positions of the other cars in ops/fake_client.py: a bot sees the cars of other processes (the pace car, a human) where they are and queues behind them."""
+import importlib.util
+import math
+import struct
+import sys
+from pathlib import Path
+
+import test_pace_bot as t
+
+_spec = importlib.util.spec_from_file_location("race_bot", Path(__file__).resolve().parent.parent / "ops" / "race_bot.py")
+rb = importlib.util.module_from_spec(_spec)
+sys.modules["race_bot"] = rb
+_spec.loader.exec_module(rb)
+gh, fc = rb.gh, rb.fc
+
+
+def lines(tmp_path):
+    bot = t.make(tmp_path)
+    return bot.fast, bot.pit
+
+
+def at(line, s, lat):
+    x, y, z, yaw = line.at(s)
+    return x - lat * math.cos(yaw), y, z + lat * math.sin(yaw)
+
+
+def test_a_ghost_stands_where_the_car_was_seen_with_its_side_and_speed(tmp_path):
+    fast, pit = lines(tmp_path)
+    g = gh.Ghost(fast, pit)
+    g.see(0.0, *at(fast, 300.0, 1.5))
+    g.see(0.1, *at(fast, 302.0, 1.5))   # 2 m in 0.1 s = 72 km/h
+    assert g.bot.path == "fast" and abs(g.bot.s - 302.0) < 3.0
+    assert abs(g.bot.lateral - 1.5) < 0.4, g.bot.lateral
+    assert 55 < g.kmh < 80 and not g.bot.parked
+
+
+def test_a_car_in_the_pit_lane_is_a_pit_car_and_one_that_does_not_move_is_parked(tmp_path):
+    fast, pit = lines(tmp_path)
+    g = gh.Ghost(fast, pit)
+    g.see(0.0, *at(pit, pit.total / 2, 0.0))
+    g.see(0.1, *at(pit, pit.total / 2, 0.0))
+    assert g.bot.path == "pit" and g.bot.parked and g.kmh < 1.0
+
+
+def test_a_bot_queues_behind_a_ghost_it_cannot_see_as_a_bot(tmp_path):
+    fast, pit = lines(tmp_path)
+    me = rb.RaceBot(t.make(tmp_path), 200.0)
+    me.bot.path, me.bot.s, me.bot.top, me.bot.parked = "fast", 100.0, 200.0, False
+    g = gh.Ghost(fast, pit)
+    for k in range(3):
+        g.see(k * 0.1, *at(fast, 160.0 + 1.0 * k, 0.0))   # 60 m ahead at ~36 km/h
+    free = me.target([me])
+    queued = me.target([me, g])
+    assert queued < free and queued < 120, (free, queued)
+
+
+def test_the_server_relays_the_others_positions_and_the_client_keeps_the_last_per_car():
+    d = fc.FakeDriver("127.0.0.1", 1, guid=1, name="x")
+    pak = bytes([fc.POSITION_UPDATE, 7]) + bytes(7) + struct.pack("<3f", -914.5, -72.4, 483.4) + bytes(40)
+    assert len(pak) == 61
+
+    class Sock:
+        n = 0
+
+        def recv(self, _):
+            self.n += 1
+            if self.n == 1:
+                return pak
+            d._stop.set()
+            raise OSError
+    d.udp = Sock()
+    d._udp_loop()
+    t_, x, y, z = d.others[7]
+    assert (round(x, 1), round(y, 1), round(z, 1)) == (-914.5, -72.4, 483.4)
+
+
+def test_ghosts_of_cars_that_are_ours_or_gone_are_dropped(tmp_path):
+    fast, pit = lines(tmp_path)
+
+    class D:
+        session_id = 1
+        others = {1: (5.0, *at(fast, 10.0, 0.0)), 9: (5.0, *at(fast, 50.0, 0.0))}
+    seen = {}
+    assert len(gh.update(seen, [D()], fast, pit, 5.5)) == 1 and 9 in seen   # (car 1 is the driver's own)
+    assert gh.update(seen, [D()], fast, pit, 5.0 + gh.STALE_S + 1) == []
