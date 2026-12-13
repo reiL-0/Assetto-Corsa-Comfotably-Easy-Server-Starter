@@ -39,6 +39,16 @@ def at_contact(trail_a, trail_b, point: list) -> tuple[dict, dict, float] | None
     return best[1:] if best else None
 
 
+def closing_kmh(trail_a, trail_b, point: list) -> float | None:
+    """How fast the two cars were moving relative to each other when they touched (km/h), from their position trails; None when there is no pair of samples.
+    The `speed` of the server's collision event is the reporting car's own speed, not the impact: a car at 21 km/h next to one going the same way is a touch, not a crash."""
+    m = at_contact(trail_a, trail_b, point)
+    if not m:
+        return None
+    (a, b) = m[0], m[1]
+    return math.hypot(a["velocity"][0] - b["velocity"][0], a["velocity"][2] - b["velocity"][2]) * 3.6
+
+
 def at_fault(a: dict, b: dict) -> tuple[int | None, str]:
     """Who ran into whom from each car's last `car_update` ({pos, velocity}; x/z are the ground plane, speed in m/s).
     -> (0 if `a` is to blame, 1 if `b`, None if unclear, why). Only a clear rear-end hit is blamed; a side-by-side touch is left to the stewards.

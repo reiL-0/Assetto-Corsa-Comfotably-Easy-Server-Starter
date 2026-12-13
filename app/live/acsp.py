@@ -490,6 +490,9 @@ class ACSPClient(asyncio.DatagramProtocol):
             # (only if the one who is there now is the one we asked about: a late answer must not close a driver who has just taken the slot)
             event = {**old, "type": "connection_closed"}
             t = "connection_closed"
+        if t == "client_event" and event.get("event_type") == COLLISION_WITH_CAR and event.get("other_car_id") is not None:
+            from app.stewards.detectors import closing_kmh   # (late, like the others)
+            event["rel_kmh"] = closing_kmh(self.trail.get(event["car_id"], ()), self.trail.get(event["other_car_id"], ()), event.get("world_pos") or [0.0, 0.0, 0.0])
         self.board.apply(event)
         self._record(event)
         if self.board.shared:

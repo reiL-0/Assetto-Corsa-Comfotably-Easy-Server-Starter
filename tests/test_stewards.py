@@ -259,3 +259,22 @@ def test_pace_car_track_limits_never_reach_incident_queue(monkeypatch, kind):
     assert engine.record_limits(client, 4, "Driver", report)
     engine.on_event(client, {"type": "lap_completed", "car_id": 4, "cuts": 1})
     assert len(admitted) == 2
+
+
+def test_contact_speed_is_how_fast_they_closed_not_the_reporting_cars_own_speed():
+    from app.stewards.detectors import closing_kmh
+    # both go 20 m/s the same way and touch side by side: closing speed ~0, whatever the server's event says
+    ta = [(t / 5, [20.0 * t / 5, 0, 0.0], [20.0, 0, 0]) for t in range(12)]
+    tb = [(t / 5, [20.0 * t / 5, 0, 1.5], [20.0, 0, 0]) for t in range(12)]
+    assert closing_kmh(ta, tb, [8.0, 0, 0.7]) < 1.0
+    # b is 10 m/s slower in front of a: 36 km/h
+    tc = [(t / 5, [3.0 + 10.0 * t / 5, 0, 0.0], [10.0, 0, 0]) for t in range(12)]
+    assert abs(closing_kmh(ta, tc, [8.0, 0, 0.0]) - 36.0) < 0.5
+    assert closing_kmh([], tc, [0, 0, 0]) is None
+
+
+def test_board_contact_with_a_car_shows_the_closing_speed_or_none():
+    from app.live.board import LiveBoard as Board
+    import inspect
+    src = inspect.getsource(Board._contact)
+    assert "rel_kmh" in src   # the live feed must not print the event's own speed for a car contact

@@ -47,7 +47,7 @@ def test_a_sweep_answer_is_not_a_join_and_a_new_session_starts_the_feed_again():
 
 def test_a_contact_counts_for_both_cars_and_stays_on_the_map_ten_minutes():
     b = _board()
-    b.apply({"type": "client_event", "event_type": 10, "car_id": 0, "other_car_id": 1, "speed": 42.4, "world_pos": [10.0, 1.0, -5.0], "rel_pos": [0, 0, 0]}, now=100)
+    b.apply({"type": "client_event", "event_type": 10, "car_id": 0, "other_car_id": 1, "speed": 42.4, "rel_kmh": 41.6, "world_pos": [10.0, 1.0, -5.0], "rel_pos": [0, 0, 0]}, now=100)
     b.apply({"type": "client_event", "event_type": 11, "car_id": 1, "other_car_id": None, "speed": 80.0, "world_pos": [1.0, 0.0, 2.0], "rel_pos": [0, 0, 0]}, now=200)
     assert _row(b, "Ana")["Hits"] == 1 and _row(b, "Beto")["Hits"] == 2
     lb = b.leaderboard(now=300)
@@ -127,3 +127,9 @@ def test_stopped_is_a_connected_car_below_walking_pace():
     _at(b, 1, 0.3, 1, kmh=150)
     assert _row(b, "Ana")["Stopped"] is True and _row(b, "Beto")["Stopped"] is False
     assert _row(b, "Beto")["SpeedKmh"] == 150
+
+
+def test_a_car_contact_with_no_trail_shows_no_speed_not_the_reporting_cars_own():
+    b = _board()
+    b.apply({"type": "client_event", "event_type": 10, "car_id": 0, "other_car_id": 1, "speed": 42.4, "rel_kmh": None, "world_pos": [1.0, 0.0, 1.0], "rel_pos": [0, 0, 0]}, now=100)
+    assert b.contacts[-1]["speed"] == 0

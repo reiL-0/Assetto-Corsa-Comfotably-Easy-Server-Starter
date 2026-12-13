@@ -401,6 +401,8 @@ class LiveBoard:
                 return   # the other car's report of the same contact
             self._pairs[pair] = now
         speed = round(float(e.get("speed") or 0))
+        if with_car:   # a contact says how fast they CLOSED on each other (the trails of both); with no trail it says no speed at all, never the reporting car's own
+            speed = round(e["rel_kmh"]) if e.get("rel_kmh") is not None else 0
         for x in (d, other):
             if x:
                 x.hits += 1
