@@ -77,6 +77,20 @@ ok, why = P.take(env, 2); assert(not ok and why == 'sim several', tostring(why))
 env, at, av, pos = fresh(); P.forget()
 ffi.cast('uint64_t*', ffi.cast('uint8_t*', av[2]))[0] = 0   -- one car in the list that is not a CarAvatar
 ok, why = P.take(env, 2); assert(not ok and why:find('car avatar'), tostring(why)); eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'bad list: untouched')
+-- 3b. the Sim is scanned for ONCE: verify (called every frame in the app) must not walk the heap again
+env, at, av, pos = fresh(); P.forget()
+local scans, inner = 0, env.regions
+env.regions = function() scans = scans + 1; return inner() end
+assert(P.take(env, 2)); for _ = 1, 50 do assert(P.verify(env, 2)) end
+assert(scans == 1, 'the heap was scanned ' .. scans .. ' times')
+
+-- 3c. a write refused half way puts the first places back
+env, at, av, pos = fresh(); P.forget()
+local real_write, n = env.write, 0
+env.write = function(a, s, len) n = n + 1; if n == 2 then return false end; return real_write(a, s, len) end   -- the 2nd of the 3 writes fails
+ok, why = P.take(env, 2); assert(not ok and why == 'write', tostring(why))
+eq(pos(av[1] + O.avatar_pit), { 50, 0, 500 }, 'half write undone')
+
 -- 4. a garbage pointer (a car list entry in unmapped memory) is a refusal, never a fault
 env, at, av, pos = fresh(); P.forget()
 ffi.cast('uint64_t*', ffi.cast('uint8_t*', at.sim + O.sim_cars))[0] = 0x7ffdeadbeef0   -- the vector starts in unmapped memory

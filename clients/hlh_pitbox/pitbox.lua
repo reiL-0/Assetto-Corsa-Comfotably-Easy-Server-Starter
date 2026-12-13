@@ -68,6 +68,7 @@ end
 local function plausible(a) return a and a > 0x10000 and a < 0x7fffffffffff and a % 8 == 0 end
 
 local KEEP = {}
+local SIM_AT   -- where the Sim was found; forgotten when its vtable is no longer there
 local CHUNK = 1 << 20   -- scan in 1 MB reads
 
 -- The one object whose first qword is `vtable`, or nil when there are none or several. A region that cannot be read is skipped.
@@ -108,7 +109,11 @@ function M.locate(env)
   if stamp ~= M.BUILD.stamp or size ~= M.BUILD.size then return nil, 'build' end
   local V = {}
   for k, rva in pairs(M.RVA) do V[k] = b + rva end
-  local sim, why = find_unique(env, V.sim)
+  local sim, why = SIM_AT, nil
+  if not (sim and rd(env, sim) == V.sim) then   -- the Sim is found by scanning ONCE; afterwards only its vtable is checked (a scan of the whole heap per frame would be far too slow)
+    sim, why = find_unique(env, V.sim)
+    SIM_AT = sim
+  end
   if not sim then return nil, 'sim ' .. why end
   local client, pitstop = rd(env, sim + M.OFF.sim_client), rd(env, sim + M.OFF.sim_pitstop)
   if not is(env, client, V.client) or not is(env, pitstop, V.pit_stop) then return nil, 'sim pointers' end
@@ -149,7 +154,12 @@ function M.take(env, slot)
   -- the box to take: the ORIGINAL matrix of that car (read before anyone patched it); for the local slot it is ours
   local m = (src == L.me) and original or env.read(src + M.OFF.avatar_pit, MAT)
   if not m then return nil, 'read' end
+  local prev = env.read(L.me + M.OFF.avatar_pit, MAT)   -- what is there now, to undo a half-done write
+  local pv = env.read(L.pitstop + M.OFF.pitstop_pos, 12)
   if not (put(env, L.me + M.OFF.avatar_pit, m, MAT) and put(env, L.phys + M.OFF.car_pit, m, MAT) and put(env, L.pitstop + M.OFF.pitstop_pos, m + VEC_FROM, 12)) then
+    if prev and pv then   -- best effort: put back the three places as they were
+      put(env, L.me + M.OFF.avatar_pit, prev, MAT); put(env, L.phys + M.OFF.car_pit, prev, MAT); put(env, L.pitstop + M.OFF.pitstop_pos, pv, 12)
+    end
     return nil, 'write'
   end
   return true
@@ -180,6 +190,6 @@ function M.restore(env)
   return true
 end
 
-function M.forget() original = nil end   -- for tests: a new session of the game starts without a saved box
+function M.forget() original = nil; SIM_AT = nil end   -- for tests: a new session of the game starts without a saved box
 
 return M
