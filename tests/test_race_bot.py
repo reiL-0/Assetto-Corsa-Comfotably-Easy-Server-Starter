@@ -189,3 +189,21 @@ def test_a_start_waits_for_the_lights_and_a_jump_start_moves_before_them(tmp_pat
     assert abs(first["honest"] - (10.0 + 0.3)) < 0.3, first   # (it goes at the lights plus its reaction, not before)
     assert abs(first["jumper"] - (10.0 + 0.3 - 1.5)) < 0.3, first   # (1.5 s early: what the judge of the false start has to see)
     assert honest.moved_at is not None and jumper.moved_at < honest.moved_at - 1.4
+
+
+def test_a_pass_against_a_stopped_car_started_far_away_does_not_flicker(tmp_path):
+    """Gemini QA: it starts a pass at 45 + 1.5 x closing m but aborted at 90 m: at 220 km/h against a stopped car the goal flipped every tick."""
+    stopped, fast = _on_line(racer(tmp_path, 200.0), 600.0, 0.0), _on_line(racer(tmp_path, 220.0), 20.0, 220.0)
+    goals = []
+    for _ in range(int(6 / DT)):
+        fast.step(DT, [stopped, fast])
+        goals.append(fast.bot.lateral_goal)
+    flips = sum(1 for a, b in zip(goals, goals[1:]) if a != b)
+    assert flips <= 2, f"the lateral goal changed {flips} times in 6 s: {goals[:12]}"
+
+
+def test_a_car_beside_it_does_not_hide_the_slow_car_ahead(tmp_path):
+    beside, slow, me = _on_line(racer(tmp_path, 150.0), 20.0, 150.0), _on_line(racer(tmp_path, 90.0), 60.0, 90.0), _on_line(racer(tmp_path, 150.0), 20.0, 150.0)
+    beside.bot.lateral = beside.bot.lateral_goal = 2.6   # level with us, in the other lane
+    me.decide_pass([beside, slow, me])
+    assert me._passing is slow, "it only looked at the nearest car, which was beside it"
