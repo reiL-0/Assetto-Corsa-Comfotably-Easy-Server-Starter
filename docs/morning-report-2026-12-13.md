@@ -63,3 +63,7 @@ Para confirmar lo pendiente: `git add -A && git commit` en cada worktree (el hoo
 - Carrera que llega a la bandera con la amarilla de etapa 1 aún activa (pace car ausente 9 vueltas): todos terminan 14 vueltas (Fito 12), sin sanciones, nueva carrera con rolling start. Pace car sale en `results` de acServer (comportamiento de acServer).
 - Fallo real del arnés (no del manager) corregido en `be2a57c`: `fake_client` tomaba como slot el SEGUNDO byte del handshake (6) en vez del primero (9, el que acServer registra); el bot enviaba su UDP como el coche 6 (Fito) y el manager nunca vio al pace car. 
 - Límite honesto: el bloqueo físico de parrilla lo hace el hub CSP dentro del juego; con bots solo se comprueba que el manager detecta movimiento y emite el bloqueo.
+
+### Ronda Gemini sobre los bots nuevos (ghosts / free pass / fake_client)
+Reales y corregidos con test + mutación (commit siguiente a 9b8bb1c): primera velocidad nunca tomada tal cual (rama muerta), ráfaga/salto como velocidad, free pass adelantando a un humano, `drivers[:1]` punto único de fallo, fantasmas viejos recreados cada tick. No reales: carrera de hilos sobre `d.others` (`list(dict.items())` no cede el GIL con claves int), `pace_lead` sin amarilla (no ocurre en el flujo normal; sin medir).
+Hallazgo del manager: un coche con free pass que, tras cruzar la meta, NO se pone al final de la fila no se marca como violador (el bot viejo ganó la carrera dando vueltas por delante bajo amarilla). Decisión del dueño: ¿marcarlo?
