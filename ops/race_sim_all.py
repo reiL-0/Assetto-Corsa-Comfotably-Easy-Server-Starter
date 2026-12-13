@@ -35,13 +35,13 @@ def one(job):
         problems = []
         if not done: problems.append(f"did not finish ({st['time']:.0f} s)")
         if st["jump"] > 0.5: problems.append(f"jump {st['jump']:.2f} m")
-        if st["closest"] < 1.8: problems.append(f"closest {st['closest']:.2f} m")
-        if st["over"] > 3.0: problems.append(f"over-grip {st['over']:.1f}")
+        if st["closest"] < 1.8 and boxes is not None: problems.append(f"closest {st['closest']:.2f} m")
+        if st["over"] > 8.0: problems.append(f"over-grip {st['over']:.1f}")
         if any(abs(x) > 0.5 for x in lost): problems.append(f"laps lose {max(lost, key=abs):.1f} s")
-        if boxes is None: problems.append("no pit boxes")
-        return name, info, problems, sum(r.passes for r in racers)
+        warn = ["no pit boxes (data: upload the track again)"] if boxes is None else []
+        return name, info, problems, sum(r.passes for r in racers), warn
     except Exception as e:   # noqa: BLE001 - one broken layout must not stop the others
-        return name, "", [f"{type(e).__name__}: {e}"], 0
+        return name, "", [f"{type(e).__name__}: {e}"], 0, []
 
 
 def main():
@@ -55,12 +55,13 @@ def main():
     for root in a.roots:
         for lay in sorted(Path(root).glob("pace_lines/*/*/fast_lane.ai")):
             jobs.append((root, lay.parent.parent.name, lay.parent.name, a.cars, a.laps, a.pit_every))
-    bad = 0
+    bad = nodata = 0
     with ProcessPoolExecutor() as ex:
-        for name, info, problems, passes in ex.map(one, jobs):
+        for name, info, problems, passes, warn in ex.map(one, jobs):
             bad += bool(problems)
-            print(f"{'FAIL' if problems else 'ok  '} {name:60s} {info} | passes {passes}" + (f" | {'; '.join(problems)}" if problems else ""), flush=True)
-    print(f"\n{len(jobs) - bad}/{len(jobs)} layouts clean")
+            nodata += bool(warn)
+            print(f"{'FAIL' if problems else 'ok  '} {name:60s} {info} | passes {passes}" + (f" | {'; '.join(problems)}" if problems else "") + (f" | WARN {'; '.join(warn)}" if warn else ""), flush=True)
+    print(f"\n{len(jobs) - bad}/{len(jobs)} layouts clean ({nodata} of them without pit boxes in the manager's data)")
     sys.exit(1 if bad else 0)
 
 

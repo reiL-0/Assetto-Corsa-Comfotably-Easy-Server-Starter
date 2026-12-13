@@ -128,6 +128,7 @@ class PaceBot:
         self.entry = fast.nearest(pit.pts[0])   # where the pit lane leaves the fast line, and where it comes back
         self.exit = fast.nearest(pit.pts[-1])
         self.box = pit.total / 2
+        self.slide = BOX_SLIDE   # m before and after the box over which it moves to the box (a race bot turns in later: its neighbours' boxes are ~6 m away)
         i = min(range(len(pit.pts)), key=lambda k: math.dist(pit.pts[k], fast.pts[0]))   # where the start/finish line crosses the pit lane: a lap through the pits is closed there (the line runs across both)
         if math.dist(pit.pts[i], fast.pts[0]) < LINE_M:
             self.pit_line = pit.cum[i]
@@ -273,7 +274,7 @@ class PaceBot:
         line = self.pit if self.path == "pit" else self.fast
         x, y, z, yaw = line.at(self.s)
         if self.path == "pit" and self.box_offset:   # the lane line is the street: it slides sideways into the box over the last BOX_SLIDE m (ponytail: one offset per track, the box of this car is the middle of the pit line)
-            k = self.box_offset * max(0.0, 1 - abs(self.s - self.box) / BOX_SLIDE)
+            k = self.box_offset * max(0.0, 1 - abs(self.s - self.box) / self.slide)
             x, z = x - k * math.cos(yaw), z + k * math.sin(yaw)
         if self.lateral:   # beside the line (same sign as the box: + = left); it eases back to 0 at LATERAL_MPS also after the pit entry, so there is no jump
             x, z = x - self.lateral * math.cos(yaw), z + self.lateral * math.sin(yaw)

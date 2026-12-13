@@ -27,12 +27,13 @@ fc = pb.fc
 
 A_LAT, A_BRAKE, A_UP = 18.0, 8.0, 6.0   # m/s²: grip in a corner, braking and acceleration a driver uses (a road car on slicks would do more; this is a comfortable race pace)
 GAP_MIN, GAP_FAR = 12.0, 260.0          # m: the gap it keeps to the car in front, and the distance at which it starts to care (a car at rest ahead needs ~190 m to brake from 200 km/h)
-SAMPLE_M = 5.0
+SAMPLE_M = 2.0   # m between the samples of the speed profile: a bend narrower than the 6 m window of its curvature must not fall between two samples (london_redux: 5 m let a 82 km/h hairpin through at 107)
 SIDE_M = 1.8             # m: cars further apart than this sideways do not block each other (it can pass in the gap beside)
 PASS_M, PASS_DV = 45.0, 8.0   # it moves over when a car is within PASS_M ahead and at least PASS_DV km/h slower; it comes back once the car is behind
 PASS_SIDE = 2.6          # m off the line while passing (the cars of AC are ~2 m wide, the lane of a track ~10 m)
 YELLOW_FACTOR = 0.7      # of the pace under a yellow: a driver lifts and does not pass
 PASS_MAX_CURV = 0.006    # 1/m: a pass starts only where the line is nearly straight over the next 75 m (radius over ~170 m)
+RACE_SLIDE_M = 8.0   # m over which a race bot turns into its box
 EXIT_WATCH_M, EXIT_GAP_S = 60.0, 4.0   # it starts looking at the track this far before the pit exit, and wants this many seconds of free track behind the exit
 JOIN_M = 12.0            # m of the car beside it that it still sees when it is coming back to its line
 
@@ -60,12 +61,11 @@ class RaceState:
 def speed_profile(line, pace_kmh: float):
     """km/h the line allows every SAMPLE_M metres: the corner speed (grip / curvature) and, from the next corner backwards, the speed it must have to brake for it at A_BRAKE."""
     n = max(2, int(line.total / SAMPLE_M))
-    yaws = [line.at(i * line.total / n)[3] for i in range(n)]
     ds = line.total / n
     v = []
     for i in range(n):
-        d = (yaws[(i + 1) % n] - yaws[i] + math.pi) % (2 * math.pi) - math.pi
-        v.append(min(pace_kmh / 3.6, math.sqrt(A_LAT / max(abs(d) / ds, 1e-4))))
+        k = abs(line.curvature(i * ds + ds / 2))   # the same 6 m window the packet's steer and wheel speeds use: a one-segment kink of the .ai line (a few degrees in 5 m) counts as the bend it looks like
+        v.append(min(pace_kmh / 3.6, math.sqrt(A_LAT / max(k, 1e-4))))
     for _ in range(2):   # (two laps: the braking for the first corner starts before the line)
         for i in range(n * 2 - 1, -1, -1):
             j = i % n
@@ -105,6 +105,7 @@ class RaceBot:
         self._passing = None
         self.limit = speed_profile(bot.fast, pace_kmh)
         bot.up, bot.down = A_UP * 3.6, A_BRAKE * 3.6
+        bot.slide = RACE_SLIDE_M   # (cars of the pit lane park 6 m apart: it must not be sideways before it passes the box of the one in front)
         self.want_pit, self.since_pit, self.stopped_for = False, 0.0, 0.0
         self.pits = 0
 
