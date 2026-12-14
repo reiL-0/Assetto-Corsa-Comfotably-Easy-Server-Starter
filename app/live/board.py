@@ -354,6 +354,7 @@ class LiveBoard:
                     st["t_s1"] = None
                     st["t_s2"] = None
 
+            race = self.session.get("session_type") == RACE   # (in a RACE the server's table carries each car's TOTAL time in `laptime`, not its best lap: measured on staging 2026-12-14, best = 915803 ms = the total. The best lap is the quickest we saw)
             if d:
                 d.last_ms, d.laps = lap_ms, d.laps + 1
                 if d.stints and d.stints[-1]["end"] is None:
@@ -377,17 +378,17 @@ class LiveBoard:
                     d.best_valid_ms = min(d.best_valid_ms or NO_TIME, lap_ms)
                     if lap_splits:
                         d.best_sectors = [min(a, b) for a, b in zip(d.best_sectors, lap_splits)] if len(d.best_sectors) == 3 else list(lap_splits)
-                if not e.get("leaderboard"):  # fallback if acServer emits no leaderboard rows
+                if not e.get("leaderboard") or race:  # fallback if acServer emits no leaderboard rows
                     if 0 < lap_ms < NO_TIME:
                         old_best = d.best_ms
-                        d.best_ms = min(lap_ms, d.kept_ms) if d.kept_ms else lap_ms
+                        d.best_ms = min(x for x in (d.best_ms, lap_ms, d.kept_ms) if x)   # (the quickest of what it had, the lap and the kept practice)
                         if lap_splits and (d.best_ms == lap_ms or d.best_ms != old_best or not d.best_splits):
                             d.best_splits = lap_splits
             for row in e["leaderboard"]:  # the server's own table: best lap and lap count of every car
                 r = self._by_car(row["car_id"])
                 if r:
                     r.laps = max(r.laps, row["laps"])
-                    if 0 < row["laptime_ms"] < NO_TIME:
+                    if not race and 0 < row["laptime_ms"] < NO_TIME:
                         old_best = r.best_ms
                         r.best_ms = min(row["laptime_ms"], r.kept_ms) if r.kept_ms else row["laptime_ms"]
                         if row["car_id"] == cid and lap_splits and (r.best_ms == row["laptime_ms"] or r.best_ms != old_best or not r.best_splits):

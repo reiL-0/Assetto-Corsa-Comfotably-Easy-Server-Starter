@@ -47,3 +47,14 @@ def test_a_lap_without_a_real_time_is_not_a_valid_lap():
     _lap(b, 0, 2**31, 0)   # acServer's "no time" sentinel
     c = _cars(b, "ConnectedDrivers")["Ana"]
     assert c["ValidLaps"] == 0 and c["BestValidLap"] == 0
+
+
+def test_in_a_race_the_best_lap_is_the_quickest_lap_seen_not_the_total_the_server_table_carries():
+    b = LiveBoard()
+    b.apply({"type": "new_session", "session_type": 3, "track": "spa", "track_config": ""})
+    b.apply({"type": "new_connection", "car_id": 0, "driver_name": "Ana", "driver_guid": "76561199000000000", "car_model": "gt3", "car_skin": "s"})
+    total = 0
+    for ms in (121_000, 119_500, 120_300):
+        total += ms
+        b.apply({"type": "lap_completed", "car_id": 0, "laptime_ms": ms, "cuts": 0, "leaderboard": [{"car_id": 0, "laps": 1, "laptime_ms": total}]})   # (the real server's table in a race: the running total)
+    assert b._by_car(0).best_ms == 119_500, "the quickest lap, not 360_800 (the total)"
