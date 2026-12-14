@@ -399,6 +399,10 @@ def test_drs_use_while_off_is_sanctioned_once_per_period(live):
     rc.drs_tick(rule, 1000.0, 0, None)
     assert api.get(f"{V}/servers/{sid}/race-state").json()["drs"] == {"on": False, "why": "start", "until": 2}
     assert hub.post(use, json={"car_id": 3, "name": "Beto"}).status_code == 409, "the name must be the driver's"
+    assert hub.post(use, json={"car_id": 3, "name": "Ana"}).status_code == 204 and rc.penalties == [], "a car the server sees stopped (here without any reading) is no evidence of DRS use"
+    c.cars[3]["velocity"] = [0.0, 0.0, 10.0]   # 36 km/h: still too slow for DRS
+    assert hub.post(use, json={"car_id": 3, "name": "Ana"}).status_code == 204 and rc.penalties == []
+    c.cars[3]["velocity"] = [0.0, 0.0, 50.0]   # 180 km/h
     assert hub.post(use, json={"car_id": 3, "name": "Ana"}).status_code == 204
     assert [p["car_id"] for p in rc.penalties] == [3] and any("PENALIZACIÓN: DRS" in t for t in _notices(sid))
     n = len(_notices(sid))

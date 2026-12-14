@@ -747,6 +747,9 @@ def report_pit(server_id: int, body: PitIn, sess: SessionDep) -> None:
             auto_green(server_id, rc, body.car_id)   # (alone on the track the pace car IS the restart: its arrival in the pits brings the green)
 
 
+DRS_MIN_KMH = 60.0   # km/h below which the manager does not take a report of a car using DRS (parked, in the pits, spun, on the grid)
+
+
 class DrsUseIn(BaseModel):
     car_id: int = Field(ge=0, le=255)
     name: str = Field(max_length=80)
@@ -765,6 +768,9 @@ def report_drs_use(server_id: int, body: DrsUseIn, sess: SessionDep) -> None:
         if rc and rc.drs_closed(body.car_id, time.time()) and inst.acsp.board.invalidate_lap(body.car_id):
             _say(rc, "DRS CERRADO POR LLUVIA · VUELTA NO VÁLIDA", "info", body.car_id)
         return
+    kmh = speed_kmh(car)
+    if kmh is None or kmh < DRS_MIN_KMH:
+        return   # (the report is client evidence anyone who knows the driver's name and slot can make up: the manager's own reading of the car must at least show one that could be using DRS)
     verdict = rc.drs_use(body.car_id, str(car.get("driver_guid") or ""), time.time()) if rc else None
     if verdict:
         laps = verdict["laps"]
@@ -1483,12 +1489,12 @@ def race_leader(event: dict, pace: int | None = None) -> int:
 LEADER_GRACE_S = 120   # s after the first completed car without the leader completing (he retired on his last lap): the best placed completed car is the winner. The wait is the longer of this and 3 of his laps
 
 
-def _flag_out(rc, flag: str) -> bool:
+def _flag_out(rc, flag: str, over: tuple = ()) -> bool:
     """The flag the director's button would show, from the state: the hub draws white and chequered from `rc.flag` and DROPS notices with their text (hl_hub.lua NOTICE_SKIP). Only from green or
     white, checked and set under the same lock (the director's VSC may arrive from another thread): a VSC, an FCY or a yellow in force is not taken off by a flag that only says the race is ending.
     True = shown. Like the director's own chequered flag, it ends what only runs under green or white (the automatic blue / danger flags, DRS) for the cars still on their last lap."""
     with _lock:
-        if rc.flag not in ("green", "white") or rc.flag == flag:
+        if rc.flag == flag or rc.flag not in ("green", "white", *over):   # (`over`: the cautions this flag of the finish IS shown over: the end of a race does not wait for them)
             return False
         rc.set_flag(flag, source="finish")
     _say(rc, SAY[flag], "flag")
@@ -1499,7 +1505,7 @@ def _declare_winner(client, rc, win: int, crossing: int) -> None:
     client.winner_done = True
     name = client.cars.get(win, {}).get("driver_name") or f"#{win}"
     log.info("winner: car %s (%s) completed the race, crossing car %s", win, name, crossing)
-    client.finish_flag_pending = not _flag_out(rc, "checkered")   # (a caution in force: the flag waits for the green, `plain_finish_tick`)
+    client.finish_flag_pending = not _flag_out(rc, "checkered", over=("yellow", "vsc", "fcy"))   # (a race finishes under a yellow / VSC / FCY too, no overtime: the leader's crossing shows the chequered over it)
     rc.notify(f"GANADOR: {name}", "winner", hold="winner")
 
 
@@ -1525,7 +1531,7 @@ def plain_winner(client, event: dict) -> None:
     goal = s.get("laps") or 0
     if goal and row["laps"] == goal - 1 and not getattr(client, "last_lap_shown", False):   # the leader starts the last lap of a race by laps
         client.last_lap_shown = True
-        _flag_out(rc, "white")
+        _flag_out(rc, "white", over=("yellow",))   # (the last lap under a yellow: the white comes over it and the race ends with that lap. A VSC / FCY is not taken off: it holds the speed of the cars to the flag)
     client.done_ids = [r["car_id"] for r in event["leaderboard"] if r.get("has_completed") and r["car_id"] != rc.pace_car]   # (acServer's order: laps, then time)
     if client.done_ids and not getattr(client, "first_done_at", 0.0):   # somebody finished but the leader has not: the wait for him starts
         best = next((d.best_ms for d in client.board.drivers if d.car_id == win), 0) if hasattr(client, "board") else 0

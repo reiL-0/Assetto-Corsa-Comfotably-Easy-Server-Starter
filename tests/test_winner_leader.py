@@ -185,14 +185,9 @@ def test_the_chequered_flag_goes_to_the_state_and_waits_for_the_green_when_a_cau
     assert flags == ["white", "checkered"] and named == ["BANDERA BLANCA: última vuelta", "BANDERA DE CUADROS", "GANADOR: Ana"]
     rc.flag, client.winner_done, client.finish_flag_pending, flags[:], named[:] = "vsc", False, False, [], []   # a VSC in force when the leader completes
     rcmod.plain_winner(client, ev(3, True))
-    assert flags == [] and named == ["GANADOR: Ana"] and client.finish_flag_pending, "the VSC is not taken off; the winner is named; the flag waits"
-    rcmod.plain_finish_tick(clock[0])
-    assert flags == [] and client.finish_flag_pending, "the VSC is still out"
-    rc.flag = "green"   # the green comes
-    rcmod.plain_finish_tick(clock[0] + 1)
-    assert flags == ["checkered"] and not client.finish_flag_pending and named[-1] == "BANDERA DE CUADROS", "now the chequered flag, once"
+    assert flags == ["checkered"] and named == ["BANDERA DE CUADROS", "GANADOR: Ana"] and not client.finish_flag_pending, "a normal race ends under the caution: the chequered over the VSC, no overtime"
     rcmod.plain_finish_tick(clock[0] + 2)
-    assert flags == ["checkered"]
+    assert flags == ["checkered"], "once"
 
 
 def test_the_automatic_flag_is_checked_and_set_under_the_same_lock(monkeypatch):
@@ -201,3 +196,17 @@ def test_the_automatic_flag_is_checked_and_set_under_the_same_lock(monkeypatch):
     rc = SimpleNamespace(pace_car=None, flag="green", nascar=None, notify=lambda *a, **k: None)
     rc.set_flag = lambda f, **k: (held.append(rcmod._lock._is_owned()), setattr(rc, "flag", f))
     assert rcmod._flag_out(rc, "white") is True and held == [True]
+
+
+def test_the_last_lap_of_a_race_without_nascar_under_a_yellow_shows_the_white_flag_and_the_race_ends_with_that_lap(monkeypatch):
+    """No overtime outside NASCAR: the leader starts his last lap under a yellow, the white comes over it, and the chequered closes the race at the end of that lap. A VSC / FCY stays (it holds the speed
+    of the cars): no white over it, the chequered still comes over it."""
+    for caution, white_expected in (("yellow", ["white", "checkered"]), ("vsc", ["checkered"]), ("fcy", ["checkered"])):
+        shown, rc = [], SimpleNamespace(pace_car=None, flag=caution, notify=lambda *a, **k: None)
+        rc.set_flag = lambda flag, rc=rc, shown=shown, **k: (shown.append(flag), setattr(rc, "flag", flag))
+        monkeypatch.setattr(rcmod, "state_of", lambda *a, rc=rc, **k: rc)
+        monkeypatch.setattr(rcmod, "_say", lambda *a, **k: None)
+        client = SimpleNamespace(session={"session_type": 3, "laps": 3, "time_min": 0}, winner_done=False, last_lap_shown=False, server_id=1, cars={1: {"driver_name": "A"}})
+        rcmod.plain_winner(client, {"car_id": 1, "leaderboard": [{"car_id": 1, "laps": 2, "has_completed": False}]})   # (the leader starts his last lap)
+        rcmod.plain_winner(client, {"car_id": 1, "leaderboard": [{"car_id": 1, "laps": 3, "has_completed": True}]})
+        assert shown == white_expected, (caution, shown)
