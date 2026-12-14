@@ -185,3 +185,12 @@ def test_a_new_server_log_longer_than_the_old_position_is_read_from_its_start(tm
     except AttributeError:
         pass
     assert inst.log[:1] == ["a much longer new log"], "read from the first line of the new file, not from the middle of it"
+
+
+def test_the_next_driver_of_a_slot_does_not_inherit_a_silent_hub():
+    rc = live_rc.RaceControl({"session_type": 3})
+    rc.vsc_start = 100.0
+    rc.hub_alive(4, 50.0)
+    assert rc.hub_blind(4, 130.0)
+    rc.drop_red(4)   # the driver of slot 4 left
+    assert not rc.hub_blind(4, 130.0), "a new driver of the slot is judged like a car whose hub was never heard"

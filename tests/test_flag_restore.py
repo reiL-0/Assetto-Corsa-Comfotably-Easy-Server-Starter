@@ -100,3 +100,14 @@ def test_garbage_files_never_break_the_start_and_a_second_restore_is_a_no_op():
     rc = RaceControl(SESSION)
     assert cycle(12, rc, SESSION, 1005.0) == ("restore", True) and rc.flag == "yellow"
     assert restore_flag(rc, {"flag": "fcy", "pace_kmh": 60, "at": 1005.0}, 1006.0) is False and rc.flag == "yellow", "a second restore changes nothing"
+
+
+def test_a_strict_tolerance_of_zero_survives_the_restart():
+    old = RaceControl(SESSION)
+    old.set_flag("vsc", 80, grace_s=20, tolerance_kmh=0, now=1000.0)
+    cycle(8, old, SESSION, 1000.0)
+    assert cycle(8, old, SESSION, 1001.0)[0] == "write"
+    restart()
+    new = RaceControl(SESSION)
+    assert cycle(8, new, SESSION, 1015.0) == ("restore", True)
+    assert new.tolerance_kmh == 0, "0 is a valid tolerance: it must not become the default"

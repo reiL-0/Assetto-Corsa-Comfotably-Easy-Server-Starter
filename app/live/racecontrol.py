@@ -1999,6 +1999,7 @@ class RaceControl:
             self.damage.pop(car, None)   # (the slot may be somebody else's now: the next driver does not inherit the damage of the last one, not for the orange disc nor for a wreck)
             self._pitspeed_at.pop(car, None); self._pitspeed_lap.pop(car, None); self._laps_of.pop(car, None)   # (the slot may be somebody else's now: his first pit-lane offence is not forgiven by the one before)
             self._visit_start.pop(car, None); self._visit_stopped.discard(car)   # (nor does he inherit a pit-lane visit, or a stop in it)
+            self._hub_seen.pop(car, None)   # (nor a hub that went silent: the next driver of the slot is judged as a car whose hub was never heard, until it speaks)
             # nor a drive-through or a stop and go of the one who left: they are CAR-keyed (what the hubs read, what a pit pass serves), and the next driver of the slot must not see them or serve them for him.
             # What they owed stays in the due ledgers (keyed by driver): it is NOT marked served, so it is paid as time on the result, like any drive-through nobody served.
             if any(p["car_id"] == car for p in self.penalties):
@@ -2780,7 +2781,8 @@ def restore_flag(rc: "RaceControl", saved: dict | None, now: float) -> bool:
         with _lock:   # (the check "still green" and the flag are ONE step: a director's flag in between is never overwritten)
             if rc.flag != "green":
                 return False
-            rc.set_flag(saved["flag"], saved.get("pace_kmh"), grace_s=RESTORE_GRACE_S, tolerance_kmh=saved.get("tolerance_kmh") or TOL_DEFAULT, penalty=saved.get("penalty"), now=now, source="restore")
+            rc.set_flag(saved["flag"], saved.get("pace_kmh"), grace_s=RESTORE_GRACE_S, tolerance_kmh=TOL_DEFAULT if saved.get("tolerance_kmh") is None else saved["tolerance_kmh"],   # (0 is a valid, strict tolerance: `or` would have relaxed it to the default)
+                penalty=saved.get("penalty"), now=now, source="restore")
     except (ValueError, TypeError):
         return False
     rc.audit("flag_restored", flag=saved["flag"], executed=True)
