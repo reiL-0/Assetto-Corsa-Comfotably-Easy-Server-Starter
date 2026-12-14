@@ -38,7 +38,7 @@ if [ "$ENV" = prod ] && [ "${DEPLOY_SKIP_STAGING:-}" != 1 ]; then
 fi
 STAGE=$(ssh "$HOST" 'mktemp -d /tmp/stage-acm.XXXXXX')   # one folder per run
 git archive $TREEH app pyproject.toml | ssh "$HOST" "tar -x -C $STAGE"   # the hash computed above, not HEAD again: what is sent is what is recorded
-ssh "$HOST" ENV="$ENV" REV="$REV" STAGE="$STAGE" TREEH="$TREEH" FORCE_PLAYERS="${DEPLOY_FORCE_PLAYERS:-0}" HEALTH_WAIT="${DEPLOY_HEALTH_WAIT:-20}" bash -s <<'REMOTE'
+ssh "$HOST" ENV="$ENV" REV="$REV" STAGE="$STAGE" TREEH="$TREEH" FORCE_PLAYERS="${DEPLOY_FORCE_PLAYERS:-0}" HEALTH_WAIT="${DEPLOY_HEALTH_WAIT:-90}" bash -s <<'REMOTE'
 set -euo pipefail
 if [ "$ENV" = prod ]; then ROOT=/opt/acm; UNIT=acm; PORT=8080; else ROOT=/opt/acm-staging; UNIT=acm-staging; PORT=8081; fi
 [ -d "$ROOT/app" ] || { echo "$ROOT no existe: corre ops/staging_setup.sh en la VPS primero." >&2; rm -rf "$STAGE"; exit 1; }
