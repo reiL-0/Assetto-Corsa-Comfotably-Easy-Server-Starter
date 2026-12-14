@@ -693,3 +693,58 @@ def test_the_chat_packet_carries_the_session_id_then_the_utf32_text(monkeypatch)
     monkeypatch.setattr(d, "_send_tcp", sent.append)
     d.chat("hi")
     assert sent == [bytes([0x47, 5, 2]) + "hi".encode("utf-32-le")]
+
+
+def test_raising_the_laps_of_a_race_in_progress_extends_it_on_the_real_acserver(tmp_path, monkeypatch):
+    """SET_SESSION_INFO writes the Laps of the session slot acServer's `main.CurrentSession` points to, and the lap handler compares each car's lap counter with that field at every crossing. So the
+    distance of a laps race can GROW while it runs (the NASCAR overtime: 2 -> 4 laps after the first one): the car does not complete at lap 2 and does at lap 4."""
+    import asyncio
+    from app.config import settings
+    from app.live import acsp as acsp_mod
+    SID = 7703
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    rig = Rig(tmp_path, plugin=False)
+
+    async def run():
+        client = await acsp_mod.connect(SID, remote_port=PLUGIN_SRV, local_port=PLUGIN_ME, car_slots=3)
+        try:
+            ds = await asyncio.to_thread(rig.join, 1)
+            await asyncio.sleep(1)
+            for _ in range(2):                                                    # practice -> qualify -> race
+                before = [d.new_sessions for d in ds]
+                for _try in range(3):
+                    client.send(acsp.encode_next_session())
+                    end = time.time() + 4
+                    while time.time() < end and any(d.new_sessions == b for d, b in zip(ds, before)):
+                        await asyncio.sleep(0.1)
+                    if all(d.new_sessions > b for d, b in zip(ds, before)):
+                        break
+            assert all(d.session_type == fc.RACE for d in ds)
+            race = client.session
+            assert race.get("laps") == 2, race
+            await asyncio.sleep(24)                                               # the race countdown of the simulator
+            ds[0].set_speed(150.0)
+            done = lambda: any(lap["completed"] for lap in client.session_laps)
+            ds[0].lap(90_000)                                                     # lap 1 of 2
+            await asyncio.sleep(1.5)
+            assert not done()
+            client.send(acsp.encode_set_session_info(race["session_index"], race.get("name", "Race"), 3, 4, 0, int(race.get("wait_time") or 5)))   # the distance grows to 4 laps
+            await asyncio.sleep(1.5)
+            ds[0].lap(90_000)                                                     # lap 2: the original distance
+            await asyncio.sleep(2)
+            at_old_end = done()
+            ds[0].lap(90_000); await asyncio.sleep(1.5)                           # lap 3
+            at_three = done()
+            ds[0].lap(90_000); await asyncio.sleep(2)                             # lap 4
+            return at_old_end, at_three, done()
+        finally:
+            if client.transport:
+                client.transport.close()
+            for t in (client.grid_task, getattr(client, "_hello", None), getattr(client, "_sweep", None)):
+                if t:
+                    t.cancel()
+    try:
+        at_old_end, at_three, at_four = asyncio.run(run())
+        assert (at_old_end, at_three, at_four) == (False, False, True), (at_old_end, at_three, at_four)
+    finally:
+        rig.close()
