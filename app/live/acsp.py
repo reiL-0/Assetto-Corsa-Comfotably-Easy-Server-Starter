@@ -655,6 +655,10 @@ class ACSPClient(asyncio.DatagramProtocol):
                 from app.racecontrol import _results_dir
                 lapcredit.file(self.server_id, event["filename"], self.lap_credits, _results_dir(self.server_id))
                 self.lap_credits = []
+            if self.endurance_rules:   # (the final report of a looping endurance server: the next session wipes the stints)
+                from app import endurance
+                from app.racecontrol import _results_dir
+                endurance.file(self.server_id, event["filename"], self.board, self.endurance_rules, _results_dir(self.server_id), time.time())
             from app import knockoutlive   # (a stage of the knockout qualifying: its file is written down)
             knockoutlive.on_end(self, event["filename"])
         elif t == "new_connection":
@@ -1011,7 +1015,7 @@ class ACSPClient(asyncio.DatagramProtocol):
                 now = time.time()
                 for car_id, text in endurance.remind(self.board, self.endurance_rules, now, self._stint_sent) + endurance.swaps_due(self.board, self.endurance_rules, now, self._stint_sent):
                     self._pit_notice(car_id, text)
-                for car_id, start in endurance.unverified(self.board, time.time(), self._who_missing):
+                for car_id, start in endurance.unverified(self.board, time.time(), self._who_missing, self.endurance_rules):
                     self.send(encode_send_chat(car_id, "Falta el hub CSP: no sabemos quién conduce este coche / The CSP hub is missing: we cannot tell who drives this car"))
             except Exception:
                 log.exception("endurance reminders")

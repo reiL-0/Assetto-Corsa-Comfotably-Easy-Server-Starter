@@ -4,6 +4,11 @@ A slot of the entry list whose GUID holds several Steam IDs («a;b», which acSe
 its laps and its place whoever sits in it, and writes down each driver's stint (`Driver.stints`: who, from when to when). The board knows the shared slots from `LiveBoard.shared`."""
 from __future__ import annotations
 
+import json
+import logging
+
+log = logging.getLogger(__name__)
+
 
 def slot_guids(entry_list: list[dict] | None) -> dict[int, tuple[str, ...]]:
     """{car id: the Steam IDs that may sit in it} of the SHARED cars (the slots whose GUID holds a ';'): the ones a driver's own script may claim (`HLHWHO`)."""
@@ -124,12 +129,20 @@ def _overstayed(run: dict, max_s: float) -> bool:
     return len(late) >= 2 and run["seconds"] > late[1] + GRACE_PIT_S
 
 
+def _team_cars(board, rules: dict | None) -> frozenset:
+    """The cars the time-at-the-wheel rules are of: the shared cars minus the spectator slots (casters share one GUID list like a team does, but they drive nothing: longpit.py skips them too)."""
+    return board.shared - frozenset((rules or {}).get("spectator_cars", ()))
+
+
 def report(board, rules: dict | None, now: float, final: bool = False, slots: dict[int, list[str]] | None = None) -> list[dict]:
     """One entry per car: its runs, the time each driver has driven and the rules' breaches. `final` (the race is over): a driver who drove less than `min_drive_min` is a breach too, and so is a car with fewer than `min_swaps` driver swaps.
     `slots` = {car_id: [the Steam IDs of the car's drivers]} (the entry list's shared cars): a driver who never sat in the car has driven 0, so he is short too.
     A suggestion for the stewards, never a verdict: nothing here is applied by itself."""
     max_s, min_s = (rules or {}).get("max_stint_min", 0) * 60, (rules or {}).get("min_drive_min", 0) * 60
     swaps = (rules or {}).get("min_swaps", 0) if final else 0
+    team = _team_cars(board, rules)
+    spectators = (rules or {}).get("spectator_cars", ())
+    slots = {c: g for c, g in (slots or {}).items() if c not in spectators}   # (a spectator slot is never «a shared car nobody sat in»)
     out = []
     for d in list(board.drivers):
         runs = _runs(d.stints, now)
@@ -139,15 +152,15 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
             drive[r["guid"]] = drive.get(r["guid"], 0.0) + r["seconds"]
             names[r["guid"]] = r["name"]
         breaches = []
-        if d.car_id not in board.shared:
+        if d.car_id not in team:
             pass   # (the rules are of a car with several drivers: a driver of their own car, or the pace car, hands it to nobody)
         elif max_s:
             breaches += [{"kind": "max_stint", "guid": r["guid"], "name": r["name"], "seconds": round(r["seconds"]), "limit_s": max_s} for r in runs if _overstayed(r, max_s)]
-        if min_s and final and d.car_id in board.shared:
+        if min_s and final and d.car_id in team:
             for g in dict.fromkeys([*drive, *(slots or {}).get(d.car_id, ())]):
                 if drive.get(g, 0.0) < min_s:
                     breaches.append({"kind": "min_drive", "guid": g, "name": names.get(g, ""), "seconds": round(drive.get(g, 0.0)), "limit_s": min_s})
-        if d.car_id in board.shared and max(0, len(runs) - 1) < swaps:   # (a run is one driver's turn: coming back after a crash is not a swap)
+        if d.car_id in team and max(0, len(runs) - 1) < swaps:   # (a run is one driver's turn: coming back after a crash is not a swap)
             breaches.append({"kind": "min_swaps", "swaps": max(0, len(runs) - 1), "limit": swaps})
         out.append({"car_id": d.car_id, "model": d.model, "laps": d.laps, "connected": d.connected, "current": d.guid if d.connected else "",
                     "runs": [{**{k: v for k, v in r.items() if k != "laps"}, "seconds": round(r["seconds"])} for r in runs], "drive_s": {g: round(v) for g, v in drive.items()}, "breaches": breaches})
@@ -156,6 +169,19 @@ def report(board, rules: dict | None, now: float, final: bool = False, slots: di
         out += [{"car_id": i, "model": "", "laps": 0, "connected": False, "current": "", "runs": [], "drive_s": {},
                  "breaches": [{"kind": "min_drive", "guid": g, "name": "", "seconds": 0, "limit_s": min_s} for g in gs if min_s] + ([{"kind": "min_swaps", "swaps": 0, "limit": swaps}] if swaps else [])} for i, gs in (slots or {}).items() if i not in seen]
     return out
+
+
+def file(server_id: int, filename: str, board, rules: dict | None, results_dir, now: float) -> None:
+    """The race ended and acServer wrote `filename`: the final report (who drove how long, the breaches) goes beside it as `<result>.endurance`. The live report lives in the board, which the next session of a
+    looping server wipes; nobody had to ask for `?final=true` before that. Races only, and only where there are rules and shared cars."""
+    name = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    if not rules or not board.shared or not name.endswith("_RACE.json"):
+        return
+    slots = {c: list(g) for c, g in board.slot_guids.items() if len(g) > 1}
+    try:
+        (results_dir / (name[: -len(".json")] + ".endurance")).write_text(json.dumps({"rules": rules, "cars": report(board, rules, now, True, slots)}))
+    except OSError:
+        log.exception("could not write the endurance report of %s", name)
 
 
 SAY = {   # the screen messages (the website translates them: OPR WP/banner_i18n.py; tests/test_notice_texts.py fails when one changes)
@@ -171,9 +197,9 @@ def remind(board, rules: dict | None, now: float, sent: set) -> list[tuple[int, 
     if not rules or not rules.get("max_stint_min"):
         return []
     limit, before = rules["max_stint_min"] * 60, rules.get("warn_before_min", 5) * 60
-    out = []
+    out, team = [], _team_cars(board, rules)
     for d in list(board.drivers):
-        if not d.connected or d.car_id not in board.shared:
+        if not d.connected or d.car_id not in team:
             continue
         runs = _runs(d.stints, now)
         if not runs or not runs[-1]["open"]:
@@ -200,10 +226,10 @@ def swaps_due(board, rules: dict | None, now: float, sent: set) -> list[tuple[in
         late = max((d.laps for d in list(board.drivers)), default=0) >= laps * 0.8
     else:
         late = total > 0 and total - board.elapsed_ms(now) / 1000 <= min(1200, total * 0.2)
-    out = []
+    out, team = [], _team_cars(board, rules)
     for d in list(board.drivers):
         runs = _runs(d.stints, now)
-        if not d.connected or d.car_id not in board.shared or not runs or not runs[-1]["open"]:
+        if not d.connected or d.car_id not in team or not runs or not runs[-1]["open"]:
             continue
         done, start = len(runs) - 1, runs[-1]["start"]
         known = d.stints[-1].get("verified", True)   # (until then the car shows the first Steam ID of its list: a swap may be missing or made up)
@@ -239,11 +265,11 @@ def annotate(lb: dict, drivers: list, shared: frozenset[int], now: float) -> dic
 UNVERIFIED_S = 60.0   # s a shared car may have a driver nobody has identified before it is told the hub is missing
 
 
-def unverified(board, now: float, told: set) -> list[tuple[int, float]]:
+def unverified(board, now: float, told: set, rules: dict | None = None) -> list[tuple[int, float]]:
     """[(car_id, run start)] of the shared cars whose driver has been there UNVERIFIED for UNVERIFIED_S (his script never said HLHWHO: no CSP hub). Once per run (`told` is the caller's)."""
-    out = []
+    out, team = [], _team_cars(board, rules)
     for d in list(board.drivers):
-        if d.connected and d.car_id in board.shared and not d.verified and d.stints and d.stints[-1]["end"] is None:
+        if d.connected and d.car_id in team and not d.verified and d.stints and d.stints[-1]["end"] is None:
             start = d.stints[-1]["start"]
             if now - start >= UNVERIFIED_S and (d.car_id, start) not in told:
                 told.add((d.car_id, start))

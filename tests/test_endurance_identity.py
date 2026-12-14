@@ -240,3 +240,33 @@ def test_swap_fresh_hands_another_driver_a_new_car_and_his_own_back_as_he_left_i
     assert handed() == 1, "another driver: a new car"
     get_in(A, "Ana")   # Beto left without reporting anything: what Ana left before him is gone
     assert handed() == 1
+
+
+def test_a_spectator_slot_is_no_team_car_for_the_stint_rules_the_reminders_or_the_hub_chat():
+    """Casters share one GUID list like a team (board.shared), but they drive nothing: no pit reminder, no «hub missing» chat, no min_drive / min_swaps breach in the final report."""
+    rules = {"max_stint_min": 10, "warn_before_min": 5, "min_drive_min": 5, "min_swaps": 1, "spectator_cars": [1]}
+    cl, _ = client_with_shared_car()
+    cl.board.slot_guids = {0: (A, B), 1: (B, C)}
+    cl.board.shared = frozenset({0, 1})
+    cl.board.session = {"session_type": 3, "laps": 0, "time_min": 120}
+    connect(cl, 0, A, "Ana")
+    connect(cl, 1, C, "Caster")
+    t0 = cl.board.drivers[0].stints[0]["start"]
+    late = t0 + 11 * 60
+    assert {c for c, _ in endurance.remind(cl.board, rules, late, set())} == {0}, "only the racing team car is reminded"
+    assert {c for c, _ in endurance.unverified(cl.board, t0 + 120, set(), rules)} == {0}
+    cars = {c["car_id"]: c for c in endurance.report(cl.board, rules, late, True, {0: [A, B], 1: [B, C]})}
+    assert cars[1]["breaches"] == [] and all(b["kind"] in ("min_drive", "min_swaps", "max_stint") for b in cars[0]["breaches"]) and cars[0]["breaches"]
+
+
+def test_the_final_endurance_report_is_written_beside_the_race_result_before_the_next_session_wipes_it(tmp_path):
+    import json
+    rules = {"max_stint_min": 10, "warn_before_min": 5, "min_drive_min": 0, "min_swaps": 1, "spectator_cars": []}
+    cl, _ = client_with_shared_car()
+    cl.board.session = {"session_type": 3, "laps": 0, "time_min": 30}
+    connect(cl, 0, A, "Ana")
+    endurance.file(9, "2026_12_14_10_0_RACE.json", cl.board, rules, tmp_path, cl.board.drivers[0].stints[0]["start"] + 60)
+    saved = json.loads((tmp_path / "2026_12_14_10_0_RACE.endurance").read_text())
+    assert saved["cars"][0]["car_id"] == 0 and saved["cars"][0]["breaches"], "a car with one run and min_swaps 1 is short"
+    endurance.file(9, "2026_12_14_9_0_QUALIFY.json", cl.board, rules, tmp_path, 0)
+    assert [p.name for p in tmp_path.iterdir()] == ["2026_12_14_10_0_RACE.endurance"], "only races"
