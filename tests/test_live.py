@@ -372,3 +372,13 @@ def test_the_sweep_answer_through_the_client_keeps_the_sectors_of_the_driver_sti
     assert 2 in c.board._sector_track
     c._apply({"type": "car_info", "car_id": 2, "is_connected": True, "car_model": "bmw", "car_skin": "s", "driver_name": "Ana", "driver_team": "", "driver_guid": "76561198000000009"})
     assert 2 in c.board._sector_track, "acServer's answer to the 10 s question is not a new connection"
+
+
+def test_the_periodic_car_info_answer_keeps_the_position_and_speed_of_the_last_update():
+    """The 10 s sweep asks about every car: its answer replaced the entry and wiped pos / velocity, so the slow-car timer (which needs the car in `speeds`) restarted at each sweep."""
+    c = acsp.ACSPClient(74)
+    info = {"type": "car_info", "car_id": 3, "is_connected": True, "car_model": "bmw", "car_skin": "s", "driver_name": "Ana", "driver_team": "", "driver_guid": "76561198000000001"}
+    c._apply(info)
+    c.cars[3]["pos"], c.cars[3]["velocity"] = [1.0, 0.0, 2.0], [0.0, 0.0, 3.0]
+    c._apply(info)
+    assert c.cars[3]["pos"] == [1.0, 0.0, 2.0] and c.cars[3]["velocity"] == [0.0, 0.0, 3.0]

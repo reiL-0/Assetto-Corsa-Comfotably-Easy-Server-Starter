@@ -728,7 +728,8 @@ class ACSPClient(asyncio.DatagramProtocol):
             here = self.board._by_car(event["car_id"])
             if here and event["car_id"] in self.board.shared and here.acsp_guid == event["driver_guid"]:
                 joined = {**joined, "driver_guid": here.guid, "driver_name": here.name or joined.get("driver_name")}   # (a shared car: who his script said, not the first Steam ID of the list)
-            self.cars[event["car_id"]] = joined
+            old = self.cars.get(event["car_id"]) or {}
+            self.cars[event["car_id"]] = {**{k: old[k] for k in ("pos", "velocity") if k in old}, **joined}   # (the 10 s sweep asks about every car: its answer must not wipe the position and speed the last update gave, or the slow-car timer restarts each sweep)
             from app import knockoutlive   # (the same as a connection: a manager that came back during Q1 learns who is there)
             knockoutlive.on_connection(self, str(joined["driver_guid"]), str(joined.get("driver_name") or ""))
         elif t == "client_event":
