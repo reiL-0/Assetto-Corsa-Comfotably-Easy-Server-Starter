@@ -279,10 +279,13 @@ async def tick(now: float | None = None) -> None:
             ev, srv = sess.get(Event, sc.event_id), sess.get(Server, sc.server_id)
             if not ev or not srv:
                 sc.state, sc.result = "failed", "event or server was deleted"
-            elif sc.state == "pending":
-                await _tick_pending(sess, sc, ev, srv, now)
             else:
-                await _tick_running(sc, ev, srv, now)
+                try:
+                    await (_tick_pending(sess, sc, ev, srv, now) if sc.state == "pending" else _tick_running(sc, ev, srv, now))
+                except Exception as e:   # noqa: BLE001 - one schedule that cannot be handled must not stop the others, nor the result counting below, on every tick
+                    log.exception("schedule %s: tick failed", sc.id)
+                    sc.state, sc.result = "failed", f"{type(e).__name__}: {e}"[:300]
+                    discord.staff(f"⚠️ **{ev.title}** en {srv.name}: el planificador falló ({type(e).__name__})")
             sess.add(sc)
             sess.commit()
         hot = sess.exec(select(Schedule).where(Schedule.state.in_(("hot", "hotdone")))).all()
@@ -370,7 +373,7 @@ async def _tick_pending(sess: Session, sc: Schedule, ev: Event, srv: Server, now
         await _load_once(sess, sc, ev, srv)   # (a player may have woken the server early with the event already on it: then nothing is applied again)
         sc.state = "running" if sc.duration_min else "done"
         discord.announce(f"🏁 **{ev.title}** ya está en marcha en {srv.name}" + _extra(sc))
-    except ServerError as e:
+    except (ServerError, HTTPException) as e:   # (session_for, which `_load_once` calls, refuses with an HTTPException: a league event with nobody eligible)
         sc.state, sc.result = "failed", str(e.detail)
         discord.staff(f"⚠️ **{ev.title}** no pudo iniciarse en {srv.name}: {e.detail}")
 

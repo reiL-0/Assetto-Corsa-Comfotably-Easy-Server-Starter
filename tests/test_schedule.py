@@ -352,3 +352,27 @@ def test_a_failed_apply_gives_the_claim_back_so_the_next_try_loads_the_event(mon
     assert asyncio.run(schedule.wake(sid, t0 + 1)) is False
     assert not _row(sc["id"]).loaded                          # not stuck as "loaded" with nothing on the server
     assert asyncio.run(schedule.wake(sid, t0 + 2)) is False and applied == [sid, sid]   # tried again, it was not skipped
+
+
+def test_a_schedule_that_cannot_start_does_not_stop_the_other_schedules_of_the_tick(monkeypatch):
+    """`session_for` refuses a league event with nobody eligible with an HTTPException (not a ServerError): it used to leave `tick`, so every schedule after it and the result counting were skipped
+    on each tick until the event was marked missed."""
+    from fastapi import HTTPException
+    sid1, first = _setup(100, reminders=())
+    sid2 = client.post("/api/v1/servers", json={"name": "SchedServer2"}).json()["id"]   # (`_setup` clears the schedules: the second one is made by hand)
+    client.put(f"/api/v1/servers/{sid2}/wake", json={"mode": "window"})
+    second = client.post("/api/v1/schedules", json={"event_id": first["event_id"], "server_id": sid2, "start_at": time.time() + 100, "reminders": []}).json()
+    done, said = [], []
+    monkeypatch.setattr(discord, "announce", said.append)
+    monkeypatch.setattr(discord, "staff", said.append)
+
+    async def fake_apply(sess, srv, body, **kw):
+        if srv.id == sid1:
+            raise HTTPException(409, "nobody is eligible for this event")
+        done.append(srv.id)
+        return ApplyResult(restarted=True)
+    monkeypatch.setattr(server_service, "apply", fake_apply)
+    asyncio.run(schedule.tick(max(first["start_at"], second["start_at"]) + 1))
+    r1, r2 = _row(first["id"]), _row(second["id"])
+    assert r1.state == "failed" and "nobody is eligible" in r1.result
+    assert done == [sid2] and r2.state in ("running", "done"), (done, r2.state)
