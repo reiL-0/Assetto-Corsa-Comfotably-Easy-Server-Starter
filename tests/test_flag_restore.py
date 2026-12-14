@@ -1,4 +1,6 @@
 """A manager that restarts in the middle of a session starts green: the director's yellow / VSC / FCY of a moment ago is put back (app/racecontrol.py flag_plan / flag_do)."""
+from types import SimpleNamespace
+
 import pytest
 
 from app import racecontrol as adapter
@@ -111,3 +113,41 @@ def test_a_strict_tolerance_of_zero_survives_the_restart():
     new = RaceControl(SESSION)
     assert cycle(8, new, SESSION, 1015.0) == ("restore", True)
     assert new.tolerance_kmh == 0, "0 is a valid tolerance: it must not become the default"
+
+
+class _Field:
+    """What acsp.field gives a caution: the progress of every car (a lap and a bit, so nobody is a lap down)."""
+    def samples(self):
+        return {c: SimpleNamespace(progress=5.0 - 0.01 * c, completed_laps=4) for c in (1, 2, 3)}
+
+
+def test_a_nascar_caution_comes_back_as_a_plain_caution_behind_the_pace_car(monkeypatch):
+    monkeypatch.setattr(adapter.supervisor, "get", lambda sid: SimpleNamespace(acsp=SimpleNamespace(field=_Field())))
+    old = RaceControl(SESSION)
+    old.set_pace_car(9, 100)
+    old.configure_nascar(30)
+    old.set_flag("yellow", field=_Field(), source="nascar")
+    assert old.caution and old.pace_out and old.nascar is not None
+    cycle(9, old, SESSION, 1000.0)
+    assert cycle(9, old, SESSION, 1001.0)[0] == "write", "a caution is saved too (it was not before)"
+    restart()
+    new = RaceControl(SESSION)   # the manager restarted: no NASCAR engine, green
+    new.set_pace_car(9, 100)
+    assert new.flag == "green" and new.nascar is None
+    assert cycle(9, new, SESSION, 1015.0) == ("restore", True)
+    assert new.flag == "yellow" and new.caution is not None and new.caution.pace_only, "it keeps working as a plain caution: its own laps, the 'to go' and the green"
+    assert new.pace_out, "the pace car keeps leading"
+    assert any("SIGUE LA AMARILLA" in n["text"] for n in new.notices), "every driver is told"
+    assert new.caution_laps == -1 and not new.caution_notified, "its own lap count starts here: the '2 to go' / '1 to go' notices and the green follow by themselves"
+
+
+def test_a_caution_saved_by_a_director_yellow_without_a_pace_car_is_a_plain_yellow(monkeypatch):
+    monkeypatch.setattr(adapter.supervisor, "get", lambda sid: SimpleNamespace(acsp=SimpleNamespace(field=_Field())))
+    old = RaceControl(SESSION)
+    old.set_flag("yellow", now=1000.0)
+    cycle(10, old, SESSION, 1000.0)
+    assert cycle(10, old, SESSION, 1001.0)[0] == "write"
+    restart()
+    new = RaceControl(SESSION)
+    assert cycle(10, new, SESSION, 1015.0) == ("restore", True)
+    assert new.flag == "yellow" and new.caution is None and not any("SIGUE LA AMARILLA" in n["text"] for n in new.notices)

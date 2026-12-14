@@ -1274,8 +1274,10 @@ class RaceControl:
     def restore_view(self) -> dict | None:
         """What a restarted manager needs to put the director's flag back: {flag, pace_kmh, tolerance_kmh, penalty} for a yellow / VSC / FCY, None for anything else (green, red, the caution machine are not restored)."""
         with _lock:
-            if self.flag not in ("yellow", *SLOWING) or self.formation or self.nascar is not None or self.caution:
+            if self.flag not in ("yellow", *SLOWING) or self.formation:
                 return None
+            if self.nascar is not None or self.caution:   # a caution (NASCAR's, or a yellow behind the pace car): only the yellow and the pace car are put back, as a plain caution (no stages, no order, no free pass: the owner's rule)
+                return {"flag": "yellow", "pace_kmh": None, "tolerance_kmh": self.tolerance_kmh, "penalty": None, "caution": True, "pace_out": bool(self.pace_out)} if self.flag == "yellow" else None
             return {"flag": self.flag, "pace_kmh": self.pace_kmh, "tolerance_kmh": self.tolerance_kmh, "penalty": dict(self.vsc_penalty or {}) or None}
 
     def hub_blind(self, car_id: int, now: float) -> bool:
@@ -2773,7 +2775,7 @@ RESTORE_GRACE_S = 10   # s of grace a VSC / FCY brought back after a manager res
 RESTORE_MAX_AGE_S = 180.0   # a flag saved longer ago than this is not brought back (the manager was down for minutes: the director has moved on)
 
 
-def restore_flag(rc: "RaceControl", saved: dict | None, now: float) -> bool:
+def restore_flag(rc: "RaceControl", saved: dict | None, now: float, field=None) -> bool:
     """A manager that restarted in the middle of a session starts green: if the director's flag of a moment ago was saved for THIS session, put it back. True when it did."""
     try:
         if not isinstance(saved, dict) or not -5.0 <= now - float(saved.get("at", 0)) <= RESTORE_MAX_AGE_S or saved.get("flag") not in ("yellow", *SLOWING):
@@ -2781,8 +2783,11 @@ def restore_flag(rc: "RaceControl", saved: dict | None, now: float) -> bool:
         with _lock:   # (the check "still green" and the flag are ONE step: a director's flag in between is never overwritten)
             if rc.flag != "green":
                 return False
-            rc.set_flag(saved["flag"], saved.get("pace_kmh"), grace_s=RESTORE_GRACE_S, tolerance_kmh=TOL_DEFAULT if saved.get("tolerance_kmh") is None else saved["tolerance_kmh"],   # (0 is a valid, strict tolerance: `or` would have relaxed it to the default)
+            caution = saved.get("caution") is True and saved["flag"] == "yellow" and field is not None   # (a caution: the field lets it start as a plain one behind the pace car)
+            rc.set_flag(saved["flag"], saved.get("pace_kmh"), grace_s=RESTORE_GRACE_S, field=field if caution else None, tolerance_kmh=TOL_DEFAULT if saved.get("tolerance_kmh") is None else saved["tolerance_kmh"],   # (0 is a valid, strict tolerance: `or` would have relaxed it to the default)
                 penalty=saved.get("penalty"), now=now, source="restore")
+            if caution and saved.get("pace_out") is True and rc.pace_car is not None:   # (the pace car was out leading it: it keeps leading, the lap count of the caution starts again from here)
+                rc.pace_out, rc.pace_tp, rc.pace_park = True, False, False
     except (ValueError, TypeError):
         return False
     rc.audit("flag_restored", flag=saved["flag"], executed=True)

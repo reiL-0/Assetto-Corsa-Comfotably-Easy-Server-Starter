@@ -2053,7 +2053,12 @@ def flag_do(server_id: int, rc, action: str, payload, now: float) -> bool:
             if not isinstance(saved, dict) or saved.get("key") != payload:   # (another session: that flag is history)
                 path.unlink(missing_ok=True)
                 return False
-            return restore_flag(rc, saved, now)
+            inst = supervisor.get(server_id)
+            field = getattr(getattr(inst, "acsp", None), "field", None)
+            done = restore_flag(rc, saved, now, field=field)
+            if done and saved.get("caution") is True:   # the owner's rule: every driver is told, and the green comes by itself
+                _say(rc, "El sistema se reinició: SIGUE LA AMARILLA detrás del pace car. Se avisará «2 para verde» y «1 para verde»; la verde llega sola", "race", -1, hold="restored")
+            return done
     except OSError:
         log.exception("the flag file of server %s could not be %s", server_id, action)
     return False
