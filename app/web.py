@@ -21,8 +21,8 @@ def mount_spa(app: FastAPI) -> None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
-        target = STATIC / full_path
-        if full_path and target.is_file():
+        target = (STATIC / full_path).resolve()
+        if full_path and target.is_file() and target.is_relative_to(STATIC.resolve()):   # (`..%2f` reaches here decoded: nothing outside static is ever served)
             return FileResponse(target)
         if INDEX.is_file():
             return FileResponse(INDEX)
