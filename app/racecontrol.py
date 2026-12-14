@@ -501,6 +501,7 @@ def autoflags_tick(now: float) -> None:
         if fault:
             _say(rc, "El pace car no avanza: vuelve a boxes automáticamente · la verde y el «to go» son del director" if fault == "stuck"
                  else "El pace car no responde: vuelve a boxes automáticamente · la verde y el «to go» son del director", "flag")   # (whole texts: the website translates them, OPR WP/banner_i18n.py)
+        _pace_monitor(inst, rc, now)
         rc.yellow_tick(samples, speeds, mono, now)
         _flag_messages(inst, rc)
         models = {c: (info.get("car_model") or "") for c, info in cars.items()}
@@ -542,6 +543,20 @@ def _settle_stopgos(sess, rc) -> None:
 def _say(rc, text: str, kind: str = "info", to: int = -1, hold: str | None = None) -> None:
     """What used to go to the chat now goes on the screen of every hub (race-state `notices`): it arrives with the flag itself, so it can never come before it."""
     rc.notify(text, kind, to, hold=hold)
+
+
+_pace_logs: dict[int, "PaceLog"] = {}   # server id -> its pace car monitor (app/live/pacelog.py)
+
+
+def _pace_monitor(inst, rc, now: float) -> None:
+    """While the pace car leads, its real speed and sideways g go to the server's pace_log.jsonl (data for tuning the corner speed: nothing acts on it)."""
+    from app.live.pacelog import PaceLog
+    log = _pace_logs.get(inst.server_id) or _pace_logs.setdefault(inst.server_id, PaceLog(Path(settings.data_dir) / "instances" / str(inst.server_id) / "pace_log.jsonl"))
+    vel = (inst.acsp.cars.get(rc.pace_car) or {}).get("velocity") if rc.pace_car is not None and rc.pace_out else None
+    if vel and len(vel) >= 3:
+        log.tick(now, rc.pace_live or rc.pace_car_kmh, (vel[0], vel[2]), rc.flag)
+    else:
+        log.idle()
 
 
 GRID_RESTART_WAIT_S = 20.0   # s the NEW_SESSION of the F1 restart may take to come back (acServer answers RESTART_SESSION at once)
