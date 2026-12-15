@@ -1,0 +1,211 @@
+"""The one door for NEXT_SESSION / RESTART_SESSION, and the guard against the connections that never finish entering.
+
+acServer drops both commands in silence (and does not end a practice or qualifying whose time is over) while any car has a connection and has not sent its
+first update (`main.StallSessionSwitch`). A duplicated connection that never completes its entry does that for ever (FUN, 2026-12-14: a 15 min practice ran
+58 min, 17 restarts of the scheduler did nothing, five clicks on «next session» did nothing, and when the block was lifted by hand the piled-up commands
+skipped two sessions in 10 s). A kick does not remove such a car (acServer only asks the client to leave).
+
+So, per server:
+- ONE change at a time: a second request while one is in progress is refused (`SwitchBusy`, HTTP 409), and a manual one just after a change too (COOLDOWN_S).
+- The request waits (WAIT_LOADING_S: a driver who is really loading finishes by himself), then marks the cars still blocking as «entered» in acServer's
+  memory (`HasSentFirstUpdate`: only the stall check reads it, and the car's real first update sets it anyway; only for the known build, see gridtimes).
+- After lifting a block acServer may move by itself (the session was over): it is given a moment, and only if it did not, ONE packet goes out and its NEW_SESSION
+  is waited for. Never a second packet: a packet that arrives late is what made the double jump.
+- `watch_forever` lifts the block of a practice / qualifying that is over (+OVERDUE_S) without anybody asking; acServer then ends it by itself. Races are not touched.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import struct
+import time
+
+from app import gridtimes, supervisor
+from app.live import acsp
+
+log = logging.getLogger("acm.sessionswitch")
+
+CAR_NAME = 8             # main.Car.Driver.Name (string: pointer, length)
+CAR_CONN = 180           # main.Car.Conn (pointer, 0 = no connection)
+CAR_FIRST_UPDATE = 736   # main.Car.HasSentFirstUpdate (bool). DWARF of acServer 1.15, read-only for everything but `StallSessionSwitch` and the first update
+WAIT_LOADING_S = 15.0    # a driver that is really loading gets this long before his car counts as blocked
+SELF_MOVE_S = 1.5        # after lifting a block: acServer may end the session by itself
+CONFIRM_S = 5.0          # how long the NEW_SESSION of our packet is waited for
+COOLDOWN_S = 5.0         # after a change, a manual one is refused this long (a second click is not a second session)
+OVERDUE_S = 20.0         # the watchdog: a practice / qualifying this long past its time is blocked
+WATCH_EVERY_S = 5.0
+POLL_S = 1.0             # how often the blocking cars are looked at while waiting
+
+_state: dict[int, dict] = {}   # server id -> {"busy": bool, "done": monotonic of the last change, "task": the running task}
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+class SwitchBusy(Exception):
+    """A change is already being carried out for this server (or one just finished and the request is a manual one)."""
+
+
+def blockers(mem) -> list[dict]:
+    """The cars with a connection that has not sent its first update: [{ptr, slot, name}]. Raises ValueError if the memory is not what we think."""
+    ptr, n, _ = struct.unpack("<III", mem.read(gridtimes.CARS, 12))
+    if not ptr or not 0 < n <= gridtimes.MAX_SLOTS:
+        raise ValueError(f"main.Cars header looks wrong: ptr={ptr:#x} len={n}")
+    out = []
+    for p in struct.unpack(f"<{n}I", mem.read(ptr, 4 * n)):
+        if not p:
+            continue
+        if struct.unpack("<I", mem.read(p + CAR_CONN, 4))[0] and not mem.read(p + CAR_FIRST_UPDATE, 1)[0]:
+            np_, nl = struct.unpack("<II", mem.read(p + CAR_NAME, 8))
+            out.append({"ptr": p, "slot": mem.read(p + gridtimes.CAR_SESSION_ID, 1)[0],
+                        "name": mem.read(np_, nl).decode("utf-8", "replace") if np_ and 0 < nl < 64 else ""})
+    return out
+
+
+def _look(inst) -> list[dict] | None:
+    """The blocking cars of a running server, [] if none, None if its memory cannot be read (a build that is not the known one, or a read that failed)."""
+    try:
+        if not getattr(inst, "pid", None) or not gridtimes.known_binary(inst.pid, getattr(inst, "started_at", None)):
+            return None
+        mem = gridtimes.Mem(inst.pid)
+        try:
+            return blockers(mem)
+        finally:
+            mem.close()
+    except (OSError, ValueError, struct.error) as e:
+        log.warning("server %s: acServer's memory could not be read: %s", inst.server_id, e)
+        return None
+
+
+def _lift(inst, cars: list[dict]) -> None:
+    """Mark those cars as «entered». Read back; whoever is no longer blocked is not an error."""
+    mem = gridtimes.Mem(inst.pid)
+    try:
+        for c in cars:
+            mem.write(c["ptr"] + CAR_FIRST_UPDATE, b"\x01")
+    finally:
+        mem.close()
+    log.warning("server %s: connections that never finished entering were marked as entered so the session can change: %s",
+                inst.server_id, ", ".join(f"{c['slot']} {c['name'] or '?'}" for c in cars))
+
+
+async def _alive(inst) -> bool:
+    return supervisor.get(inst.server_id) is inst and inst.running and inst.acsp is not None
+
+
+def _packet(kind: str) -> bytes:
+    return acsp.encode_next_session() if kind == "next" else acsp.encode_restart_session()
+
+
+async def _unblock(inst, cars: list[dict], before: float) -> str | None:
+    """Wait for the blocking cars to come in by themselves, lift the ones that do not. "gone" (the server stopped), "moved" (acServer changed session by itself
+    once unblocked: nothing must be sent) or None (the packet may go out)."""
+    t0, cleared = time.monotonic(), False
+    while cars:
+        if time.monotonic() - t0 >= WAIT_LOADING_S:
+            await asyncio.to_thread(_lift, inst, cars)
+            cleared = True
+            break
+        await asyncio.sleep(POLL_S)
+        if not await _alive(inst):
+            return "gone"
+        cars = await asyncio.to_thread(_look, inst)
+    if cleared:
+        await asyncio.sleep(SELF_MOVE_S)
+        if inst.acsp.session_started != before:
+            log.info("server %s: acServer changed session by itself once unblocked; nothing was sent", inst.server_id)
+            return "moved"
+    return None
+
+
+async def _confirm(inst, before: float) -> str:
+    """"confirmed" (a NEW_SESSION came after our packet), "gone" or "unconfirmed" (it did not: the packet is NOT sent again)."""
+    end = time.monotonic() + CONFIRM_S
+    while time.monotonic() < end:
+        if inst.acsp.session_started != before:
+            return "confirmed"
+        await asyncio.sleep(0.2)
+        if not await _alive(inst):
+            return "gone"
+    log.warning("server %s: the packet was sent and no new session was seen in %s s (not sent again)", inst.server_id, CONFIRM_S)
+    return "unconfirmed"
+
+
+async def request(server_id: int, kind: str, source: str = "manual", wait: bool = False) -> dict:
+    """Ask for a session change. `kind`: "next" | "restart"; `source`: "manual" (the panel: refused during the cooldown) | "auto" (the manager itself). Raises `SwitchBusy`.
+    Nobody blocking (the usual case): the packet goes out before this returns, as it always did. Somebody blocking: the wait and the unblocking happen after (`queued`).
+    With `wait` the outcome is awaited and returned ("confirmed" | "moved" | "unconfirmed" | "gone"); otherwise it is followed in the background."""
+    inst = supervisor.get(server_id)
+    if not inst or not inst.running or not inst.acsp:
+        raise LookupError("server not running or ACSP plugin not connected")
+    st = _state.setdefault(server_id, {"busy": False, "done": 0.0, "task": None})
+    if st["busy"]:
+        raise SwitchBusy("a session change is already being carried out")
+    if source == "manual" and time.monotonic() - st["done"] < COOLDOWN_S:
+        raise SwitchBusy("the session just changed")
+    st["busy"] = True   # (no await between the check above and here: one change at a time on the loop)
+    try:
+        before = inst.acsp.session_started
+        cars = await asyncio.to_thread(_look, inst)
+        if not cars:
+            inst.acsp.send(_packet(kind))
+    except BaseException:
+        st["busy"] = False
+        raise
+
+    async def go() -> str:
+        try:
+            out = await _unblock(inst, cars, before) if cars else None
+            if out is None:
+                if cars:
+                    inst.acsp.send(_packet(kind))
+                out = await _confirm(inst, before)
+            log.info("server %s: %s_session (%s): %s", server_id, kind, source, out)
+            return out
+        finally:
+            st["busy"], st["done"], st["task"] = False, time.monotonic(), None
+
+    if wait:
+        return {"outcome": await go()}
+    st["task"] = asyncio.create_task(go())
+    return {"queued": True} if cars else {}
+
+
+def fire(server_id: int, kind: str) -> None:
+    """For code that is not async (racecontrol): the manager's own change, from any thread. Never raises."""
+    def done(fut) -> None:
+        if not fut.cancelled() and (e := fut.exception()) and not isinstance(e, (SwitchBusy, LookupError)):
+            log.error("server %s: %s_session failed: %r", server_id, kind, e)
+        elif not fut.cancelled() and e:
+            log.info("server %s: %s_session not carried out: %s", server_id, kind, e)
+    if _loop is None:   # (before the manager's loop is running, as in a test that calls it bare: the old direct send)
+        inst = supervisor.get(server_id)
+        if inst and inst.acsp:
+            inst.acsp.send(acsp.encode_next_session() if kind == "next" else acsp.encode_restart_session())
+        return
+    asyncio.run_coroutine_threadsafe(request(server_id, kind, source="auto"), _loop).add_done_callback(done)
+
+
+async def watch_tick(now: float | None = None) -> None:
+    """Lift the block of a practice / qualifying that is over and has not ended (the case that started all this). Not a race."""
+    now = time.time() if now is None else now
+    for inst in supervisor.live():
+        s = inst.acsp.session or {}
+        minutes = s.get("time_min") or 0
+        if s.get("session_type") not in (1, 2) or not minutes or _state.get(inst.server_id, {}).get("busy"):
+            continue
+        if now - inst.acsp.session_t0 < minutes * 60 + OVERDUE_S:
+            continue
+        cars = await asyncio.to_thread(_look, inst)
+        if cars:
+            await asyncio.to_thread(_lift, inst, cars)
+
+
+async def watch_forever() -> None:
+    global _loop
+    _loop = asyncio.get_running_loop()
+    while True:
+        try:
+            await watch_tick()
+        except Exception:
+            log.exception("session switch watchdog failed")
+        await asyncio.sleep(WATCH_EVERY_S)
