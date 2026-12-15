@@ -256,3 +256,12 @@ def test_previous_that_is_not_confirmed_puts_the_index_back(world):
     world.client.on_next = None   # the packet is lost: nobody uses the index
     assert run(sw.request(7, "previous", wait=True)) == {"outcome": "unconfirmed"}
     assert index() == 2 and world.client.sent == [207]
+
+
+def test_previous_writes_nothing_if_the_session_moved_by_itself_and_puts_the_index_back_if_the_send_fails(world):
+    index = _at_session(world, 2)
+    assert sw._send(world.inst, "previous", 3) is False and index() == 2 and world.client.sent == []   # the request saw index 3, acServer is at 2
+    world.client.send = lambda packet: (_ for _ in ()).throw(OSError("socket closed"))
+    with pytest.raises(OSError):
+        sw._send(world.inst, "previous", 2)
+    assert index() == 2

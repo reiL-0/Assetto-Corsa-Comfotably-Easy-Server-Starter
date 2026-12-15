@@ -138,13 +138,26 @@ def _set_index(inst, value: int) -> None:
 
 def _send(inst, kind: str, back: int | None) -> bool:
     """Send the packet. `previous` is a NEXT_SESSION that finds the index two below the session we are in (NextSession adds one): written right before the packet and only if
-    the session is still the one the request saw. False = it is not (acServer changed session by itself): nothing is sent."""
-    if kind == "previous":
-        if _index(inst) != back:
+    the session is still the one the request saw. False = it is not (acServer changed session by itself): nothing is sent. If the packet cannot be sent the index is put back.
+    ponytail: read and write are two accesses to /proc/pid/mem (no compare-and-swap there): if acServer ends the session in those microseconds the write lands on the new one."""
+    if kind != "previous":
+        inst.acsp.send(_packet(kind))
+        return True
+    if not getattr(inst, "pid", None):
+        return False
+    mem = gridtimes.Mem(inst.pid)
+    try:
+        if struct.unpack("<i", mem.read(gridtimes.CURRENT_INDEX, 4))[0] != back:
             return False
-        _set_index(inst, back - 2)
-    inst.acsp.send(_packet(kind))
-    return True
+        mem.write(gridtimes.CURRENT_INDEX, struct.pack("<i", back - 2))
+        try:
+            inst.acsp.send(_packet(kind))
+        except BaseException:
+            mem.write(gridtimes.CURRENT_INDEX, struct.pack("<i", back))
+            raise
+        return True
+    finally:
+        mem.close()
 
 
 async def _alive(inst) -> bool:
@@ -248,7 +261,7 @@ def fire(server_id: int, kind: str) -> None:
     if _loop is None:   # (before the manager's loop is running, as in a test that calls it bare: the old direct send)
         inst = supervisor.get(server_id)
         if inst and inst.acsp:
-            inst.acsp.send(acsp.encode_next_session() if kind == "next" else acsp.encode_restart_session())
+            inst.acsp.send(_packet(kind))
         return
     asyncio.run_coroutine_threadsafe(request(server_id, kind, source="auto"), _loop).add_done_callback(done)
 
