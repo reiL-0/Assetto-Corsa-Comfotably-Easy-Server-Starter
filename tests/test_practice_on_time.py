@@ -10,7 +10,7 @@ from conftest import ADMIN
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
-from app import schedule
+from app import schedule, sessionswitch
 from app.db import engine
 from app.live import acsp
 from app.main import app
@@ -60,11 +60,27 @@ def _set(sc_id, **kw):
         s.commit()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_switch_state():
+    """Schedule ids repeat from one test to the next (a new database each time): the attempts per event and the session switch's state are per run."""
+    schedule._realign_tries.clear()
+    sessionswitch._state.clear()
+    yield
+
+
 class _Inst:
+    """One object per client (supervisor.get gives the same instance every time), like the real one: with a pid acServer's memory cannot be read from (the session switch then sends once)."""
     running = True
+    server_id, pid, started_at = 0, 0, None
+
+    def __new__(cls, client):
+        if not hasattr(client, "_inst"):
+            client._inst = super().__new__(cls)
+            client._inst.acsp = client
+        return client._inst
 
     def __init__(self, client):
-        self.acsp = client
+        pass
 
 
 def _race_client(sid, session_t0, session_type=1):
@@ -75,8 +91,8 @@ def _race_client(sid, session_t0, session_type=1):
 
     def send(data):
         sent.append(data)
-        if data == acsp.encode_restart_session():   # acServer begins the session again: its clock starts now
-            c.session_t0 = time.time()
+        if data == acsp.encode_restart_session():   # acServer begins the session again: its clock starts now, and its NEW_SESSION comes back
+            c.session_t0 = c.session_started = time.time()
     c.send = send
     return c, sent
 
@@ -163,7 +179,7 @@ def test_at_the_hour_the_practice_that_began_early_is_started_again_with_its_own
         sess.commit()
         return ApplyResult(restarted=False)
     monkeypatch.setattr(server_service, "apply", fake_apply)
-    monkeypatch.setattr(c, "send", lambda d: (calls.append(("send", d)), sent.append(d), setattr(c, "session_t0", time.time()) if d == acsp.encode_restart_session() else None)[0])
+    monkeypatch.setattr(c, "send", lambda d: (calls.append(("send", d)), sent.append(d), (setattr(c, "session_t0", time.time()), setattr(c, "session_started", time.time())) if d == acsp.encode_restart_session() else None)[0])
     asyncio.run(schedule.realign_tick(now))
     assert calls == [("apply", False, 10), ("send", acsp.encode_set_session_info(0, "Practice", 1, 0, 10, 0)), ("send", acsp.encode_restart_session())], calls   # its own config FIRST: the new session is anchored with it
     assert c.session_t0 >= now - 0.5 - 1, "acServer began the practice again"

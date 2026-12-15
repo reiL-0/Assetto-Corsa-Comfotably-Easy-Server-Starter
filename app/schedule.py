@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app import announcement, discord, metrics, supervisor
+from app import announcement, discord, metrics, sessionswitch, supervisor
 from app import league
 from app import league
 from app.league import session_for, settle_metrics
@@ -50,7 +50,9 @@ END_GRACE = 60 * 60  # at the end of the event the server waits for the people s
 NO_DURATION_WINDOW = 3 * 60 * 60
 REALIGN_EVERY = 1.0   # s between looks at the events that have just begun (no Discord, no I/O but one small query: the practice must start ON the hour, not up to TICK s after it)
 REALIGN_TOLERANCE = 1.0   # s: a practice whose clock began at most this long before the hour counts as begun at it
+REALIGN_TRIES = 2   # attempts per event to start an early practice again at the hour (each one is confirmed or reported)
 REALIGN_WINDOW = 90   # s after the hour in which a practice that began early is still put right (later: the manager was down; nobody resets a practice that has been running for minutes)
+_realign_tries: dict[int, int] = {}   # schedule id -> attempts made
 EARLY_STEP_MIN = 1440   # the longest a step of a session sequence can be: the early practice of a sequence
 
 
@@ -424,12 +426,20 @@ async def _realign(sess: Session, sc: Schedule, now: float) -> None:
             return
         s = client.session or {}
         await store_config()
-        for _ in range(3):   # (UDP: it is only done when acServer has begun the practice again, which `session_t0` says)
-            if client.session_t0 >= sc.start_at - REALIGN_TOLERANCE:
-                break
-            client.send(acsp.encode_set_session_info(s.get("session_index") or 0, s.get("name") or "Practice", 1, 0, nominal, 0))
-            client.send(acsp.encode_restart_session())
-            await asyncio.sleep(1.5)
+        tries = _realign_tries.get(sc.id, 0)
+        if tries >= REALIGN_TRIES:   # (17 blind restarts in 90 s once did nothing because acServer drops RESTART_SESSION while a connection is still entering: app/sessionswitch.py)
+            return
+        _realign_tries[sc.id] = tries + 1
+        client.send(acsp.encode_set_session_info(s.get("session_index") or 0, s.get("name") or "Practice", 1, 0, nominal, 0))
+        try:
+            outcome = (await sessionswitch.request(sc.server_id, "restart", source="auto", wait=True))["outcome"]
+        except (sessionswitch.SwitchBusy, LookupError) as e:
+            log.warning("schedule %s: the practice of server %s was not started again at the hour (%s); tried again at the next look", sc.id, sc.server_id, e)
+            _realign_tries[sc.id] = tries
+            return
+        if outcome != "confirmed" or client.session_t0 < sc.start_at - REALIGN_TOLERANCE:
+            log.warning("schedule %s: the practice of server %s was NOT started again at the hour (%s)", sc.id, sc.server_id, outcome)
+            return
         client.keep_off = False   # (`apply` stops the practice being kept across an idle stop because it assumes the old practice goes on: this one is new)
     log.info("schedule %s: the practice of server %s began early and was started again at the hour (%s min)", sc.id, sc.server_id, nominal)
 

@@ -38,7 +38,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app import endurance
-from app import anticheat_action, metrics, setupcheck, supervisor
+from app import anticheat_action, metrics, sessionswitch, setupcheck, supervisor
 from app.services import server_service
 from app.auth import CurrentUser, require, require_any
 from app.config import settings
@@ -1620,7 +1620,7 @@ def finish_nascar(now: float) -> None:
                 continue
             rc.next_at = None
             rc._bump()
-        inst.acsp.send(acsp.encode_next_session())
+        sessionswitch.fire(inst.server_id, "next")   # (one change at a time, and the blocked ones are lifted: app/sessionswitch.py)
 
 
 _STOP_AFTER: dict[int, tuple[float, object]] = {}   # server id -> (deadline, the instance it was asked for; another instance never inherits it): a stop was asked after the chequered flag, the server stops when the result is saved. Not in RaceControl: NEXT_SESSION replaces that state just as acServer writes the file.

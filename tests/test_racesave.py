@@ -12,7 +12,7 @@ from conftest import ADMIN
 from fastapi.testclient import TestClient
 from test_racecontrol import V, _Inst, live  # noqa: F401  (the `live` fixture)
 
-from app import racesave, supervisor
+from app import racesave, sessionswitch, supervisor
 from app.config import settings
 from app.live import acsp
 from app.live.board import Driver
@@ -119,6 +119,7 @@ def test_restart_session_saves_the_finished_race_first_and_refuses_when_it_canno
     monkeypatch.setattr(racesave, "save", broken)
     r = api.post(f"{V}/servers/{sid}/restart_session")
     assert r.status_code == 500 and not sent, "it could not save: nothing is restarted"
+    sessionswitch._state.clear()   # (the first restart above is a change that just happened: a second manual one inside the cooldown is a 409, see tests/test_sessionswitch.py)
     r = api.post(f"{V}/servers/{sid}/restart_session?force=true")
     assert r.status_code == 200 and r.json()["saved"] is None and sent == [restart], "force: the dueño chooses to lose it"
 

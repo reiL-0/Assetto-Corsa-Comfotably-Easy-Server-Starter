@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlmodel import Session
 
-from app import errorlog, integrity, metrics, resourcelog, schedule, servers, wake
+from app import errorlog, integrity, metrics, resourcelog, schedule, servers, sessionswitch, wake
 from app import racecontrol as race_control
 from app.api.v1 import api_router
 from app.config import settings
@@ -43,6 +43,7 @@ async def lifespan(_app: FastAPI):
     aligning = asyncio.create_task(schedule.realign_forever())   # a practice that began early is started again ON the hour (once a second: the tick above is every 20 s and does Discord)
     judging = asyncio.create_task(race_control.monitor_forever())   # the virtual safety car: judges the drivers when its grace ends
     waking = asyncio.create_task(wake.run_forever())
+    switching = asyncio.create_task(sessionswitch.watch_forever())   # a practice / qualifying that is over and blocked by a connection that never entered is unblocked
     sampling = asyncio.create_task(resourcelog.run_forever())   # a plain log file of CPU/RAM/steal per server, outside the pages
     retention_stop = asyncio.Event()
     retention = asyncio.create_task(metrics.purge_forever(retention_stop))
@@ -51,11 +52,12 @@ async def lifespan(_app: FastAPI):
     finally:
         ticker.cancel()
         aligning.cancel()
+        switching.cancel()
         judging.cancel()
         waking.cancel()
         sampling.cancel()
         retention_stop.set()
-        await asyncio.gather(ticker, aligning, judging, waking, sampling, return_exceptions=True)
+        await asyncio.gather(ticker, aligning, switching, judging, waking, sampling, return_exceptions=True)
         await retention
         if not await asyncio.to_thread(metrics.flush, 8):
             log.warning("shutting down with %s metric events still queued: they are lost", metrics.stats()["queued"])

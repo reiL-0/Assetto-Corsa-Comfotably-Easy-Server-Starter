@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from sqlalchemy import func
 from sqlmodel import select
 
-from app import racesave, supervisor
+from app import racesave, sessionswitch, supervisor
 from app import csp
 from app.live import cspweather
 from app.auth import CurrentUser, require
@@ -675,15 +675,29 @@ async def kick(server_id: int, car_id: int, body: KickIn, sess: SessionDep) -> d
     return {"sent": True}
 
 
+async def _switch(server_id: int, kind: str) -> dict:
+    """One change at a time (app/sessionswitch.py): a second click while one is carried out, or just after, is a 409, not a second session."""
+    try:
+        return {"sent": True, **await sessionswitch.request(server_id, kind)}
+    except sessionswitch.SwitchBusy as e:
+        raise HTTPException(409, str(e)) from e
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @steward.post("/{server_id}/next_session")
-def next_session(server_id: int, sess: SessionDep) -> dict:
-    _get(sess, server_id)
-    _acsp(server_id).send(acsp.encode_next_session())
-    return {"sent": True}
+async def next_session(server_id: int, sess: SessionDep) -> dict:
+    await asyncio.to_thread(_get, sess, server_id)
+    return await _switch(server_id, "next")
 
 
 @steward.post("/{server_id}/restart_session")
-def restart_session(server_id: int, sess: SessionDep, force: bool = False) -> dict:
+async def restart_session(server_id: int, sess: SessionDep, force: bool = False) -> dict:
+    prepared = await asyncio.to_thread(_before_restart, server_id, sess, force)
+    return {**await _switch(server_id, "restart"), "saved": prepared.name if prepared else None}
+
+
+def _before_restart(server_id: int, sess: SessionDep, force: bool):
     """RESTART_SESSION throws the session away and acServer writes no result on it: a race that already finished is saved first (app/racesave.py).
     If it cannot be written the restart is refused (500) unless `force`; a NASCAR race that is closing (its result comes with NEXT_SESSION) is refused too (409)."""
     _get(sess, server_id)
@@ -698,8 +712,7 @@ def restart_session(server_id: int, sess: SessionDep, force: bool = False) -> di
     now = time.time()
     if not force and saved is None and unsaved_race_finish(racesave.results_dir(server_id), now, max_age=max(0.0, now - client.session_t0)):   # (a marker of an earlier session is not this one's)
         raise HTTPException(409, "a race is closing and its result is not saved yet: use next_session (acServer writes it), or force=true to lose it")
-    client.send(acsp.encode_restart_session())
-    return {"sent": True, "saved": saved.name if saved else None}
+    return saved
 
 
 @steward.post("/{server_id}/session_info")
