@@ -10,13 +10,13 @@ import pytest
 from app import gridtimes, sessionswitch as sw
 from app.live import acsp
 
-HDR, PTRS, CAR_AT, STRIDE, NAMES = 0x100, 0x140, 0x400, 0x300, 0x3000
+HDR, PTRS, CAR_AT, STRIDE, NAMES, GUIDS = 0x100, 0x140, 0x400, 0x300, 0x3000, 0x3800
 
 
 class FakeMem:
     """acServer's memory: main.Cars of n cars. `blocked` slots have a connection and no first update. `on_write` runs when the block is lifted."""
 
-    def __init__(self, n, blocked, on_write=None):
+    def __init__(self, n, blocked, on_write=None, guids=None):
         self.b = bytearray(0x4000)
         self.on_write = on_write
         self.b[HDR:HDR + 12] = struct.pack("<III", PTRS, n, n)
@@ -29,9 +29,15 @@ class FakeMem:
             name = f"Driver {i}".encode()
             self.b[NAMES + 16 * i:NAMES + 16 * i + len(name)] = name
             self.b[base + sw.CAR_NAME:base + sw.CAR_NAME + 8] = struct.pack("<II", NAMES + 16 * i, len(name))
+            guid = f"steam{(guids or {}).get(i, i)}".encode()
+            self.b[GUIDS + 16 * i:GUIDS + 16 * i + len(guid)] = guid
+            self.b[base + sw.CAR_GUID:base + sw.CAR_GUID + 8] = struct.pack("<II", GUIDS + 16 * i, len(guid))
 
     def flag(self, i):
         return self.b[CAR_AT + STRIDE * i + sw.CAR_FIRST_UPDATE]
+
+    def conn(self, i):
+        return struct.unpack("<I", self.b[CAR_AT + STRIDE * i + sw.CAR_CONN:][:4])[0]
 
     def read(self, addr, n):
         return bytes(self.b[addr:addr + n])
@@ -60,6 +66,7 @@ class FakeClient:
 @pytest.fixture
 def world(monkeypatch):
     sw._state.clear()
+    sw._ghost_seen.clear()
     for name, v in (("WAIT_LOADING_S", 0.3), ("SELF_MOVE_S", 0.05), ("CONFIRM_S", 0.5), ("COOLDOWN_S", 0.4)):
         monkeypatch.setattr(sw, name, v)
     monkeypatch.setattr(gridtimes, "CARS", HDR)
@@ -173,3 +180,32 @@ def test_the_layout_check_refuses_a_wrong_header(world):
     mem.b[HDR:HDR + 12] = struct.pack("<III", 0, 0, 0)
     with pytest.raises(ValueError):
         sw.blockers(mem)
+
+
+def test_a_duplicate_of_a_driver_already_in_is_removed_after_the_grace_and_only_that(world):
+    # cars 0,1 are the same driver (1 is the ghost); car 2 is a driver loading by himself; car 3 never entered and nobody else is him
+    world.mem = FakeMem(5, blocked={1, 2, 3}, guids={1: 0})
+    run(sw.ghost_tick(now=1000.0))
+    assert world.mem.conn(1) != 0, "seen once: not yet"
+    run(sw.ghost_tick(now=1000.0 + sw.GHOST_AFTER_S - 1))
+    assert world.mem.conn(1) != 0
+    run(sw.ghost_tick(now=1000.0 + sw.GHOST_AFTER_S))
+    assert world.mem.conn(1) == 0
+    assert [world.mem.conn(i) != 0 for i in (0, 2, 3, 4)] == [True] * 4, "the live twin, the loader and the unique unentered car stay"
+
+
+def test_the_grace_starts_again_when_the_duplicate_stops_being_one(world):
+    world.mem = FakeMem(3, blocked={1}, guids={1: 0})
+    run(sw.ghost_tick(now=1000.0))
+    world.mem.b[CAR_AT + STRIDE + sw.CAR_FIRST_UPDATE] = 1   # it entered after all
+    run(sw.ghost_tick(now=1050.0))
+    world.mem.b[CAR_AT + STRIDE + sw.CAR_FIRST_UPDATE] = 0
+    run(sw.ghost_tick(now=1000.0 + sw.GHOST_AFTER_S))   # 90 s after the first sighting but not 90 s of being a duplicate
+    assert world.mem.conn(1) != 0
+
+
+def test_an_unknown_build_is_never_written_by_the_ghost_sweep(world):
+    world.mem, world.known = FakeMem(3, blocked={1}, guids={1: 0}), False
+    run(sw.ghost_tick(now=1000.0))
+    run(sw.ghost_tick(now=1000.0 + sw.GHOST_AFTER_S))
+    assert world.mem.conn(1) != 0

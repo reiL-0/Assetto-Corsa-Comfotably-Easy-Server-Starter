@@ -12,6 +12,8 @@ So, per server:
 - After lifting a block acServer may move by itself (the session was over): it is given a moment, and only if it did not, ONE packet goes out and its NEW_SESSION
   is waited for. Never a second packet: a packet that arrives late is what made the double jump.
 - `watch_forever` lifts the block of a practice / qualifying that is over (+OVERDUE_S) without anybody asking; acServer then ends it by itself. Races are not touched.
+- `ghost_tick` (every GHOST_EVERY_S) removes the duplicate connection of a driver who is already in with another car (same GUID, never entered, GHOST_AFTER_S
+  seen by every sweep): Conn = nil. A car nobody else is driving is never removed.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from app.live import acsp
 log = logging.getLogger("acm.sessionswitch")
 
 CAR_NAME = 8             # main.Car.Driver.Name (string: pointer, length)
+CAR_GUID = 32            # main.Car.Driver.Guid (string: pointer, length)
 CAR_CONN = 180           # main.Car.Conn (pointer, 0 = no connection)
 CAR_FIRST_UPDATE = 736   # main.Car.HasSentFirstUpdate (bool). DWARF of acServer 1.15, read-only for everything but `StallSessionSwitch` and the first update
 WAIT_LOADING_S = 15.0    # a driver that is really loading gets this long before his car counts as blocked
@@ -35,30 +38,48 @@ CONFIRM_S = 5.0          # how long the NEW_SESSION of our packet is waited for
 COOLDOWN_S = 5.0         # after a change, a manual one is refused this long (a second click is not a second session)
 OVERDUE_S = 20.0         # the watchdog: a practice / qualifying this long past its time is blocked
 WATCH_EVERY_S = 5.0
+GHOST_EVERY_S = 30.0     # the sweep of duplicated ghosts
+GHOST_AFTER_S = 90.0     # a duplicate that has not entered this long (seen by every sweep since) is removed; a driver loading mods is well under it
 POLL_S = 1.0             # how often the blocking cars are looked at while waiting
 
 _state: dict[int, dict] = {}   # server id -> {"busy": bool, "done": monotonic of the last change, "task": the running task}
 _loop: asyncio.AbstractEventLoop | None = None
+_ghost_seen: dict[tuple, float] = {}   # (server id, car pointer, guid) -> monotonic of the first sweep that saw it as a duplicate that has not entered
+_ghost_last = 0.0
 
 
 class SwitchBusy(Exception):
     """A change is already being carried out for this server (or one just finished and the request is a manual one)."""
 
 
-def blockers(mem) -> list[dict]:
-    """The cars with a connection that has not sent its first update: [{ptr, slot, name}]. Raises ValueError if the memory is not what we think."""
+def _cars(mem) -> list[dict]:
+    """Every car with a connection: [{ptr, slot, name, guid, entered}]. Raises ValueError if the memory is not what we think."""
     ptr, n, _ = struct.unpack("<III", mem.read(gridtimes.CARS, 12))
     if not ptr or not 0 < n <= gridtimes.MAX_SLOTS:
         raise ValueError(f"main.Cars header looks wrong: ptr={ptr:#x} len={n}")
+
+    def text(at: int) -> str:
+        np_, nl = struct.unpack("<II", mem.read(at, 8))
+        return mem.read(np_, nl).decode("utf-8", "replace") if np_ and 0 < nl < 64 else ""
+
     out = []
     for p in struct.unpack(f"<{n}I", mem.read(ptr, 4 * n)):
-        if not p:
-            continue
-        if struct.unpack("<I", mem.read(p + CAR_CONN, 4))[0] and not mem.read(p + CAR_FIRST_UPDATE, 1)[0]:
-            np_, nl = struct.unpack("<II", mem.read(p + CAR_NAME, 8))
-            out.append({"ptr": p, "slot": mem.read(p + gridtimes.CAR_SESSION_ID, 1)[0],
-                        "name": mem.read(np_, nl).decode("utf-8", "replace") if np_ and 0 < nl < 64 else ""})
+        if p and struct.unpack("<I", mem.read(p + CAR_CONN, 4))[0]:
+            out.append({"ptr": p, "slot": mem.read(p + gridtimes.CAR_SESSION_ID, 1)[0], "name": text(p + CAR_NAME),
+                        "guid": text(p + CAR_GUID), "entered": bool(mem.read(p + CAR_FIRST_UPDATE, 1)[0])})
     return out
+
+
+def blockers(mem) -> list[dict]:
+    """The cars with a connection that has not sent its first update: [{ptr, slot, name, ...}]."""
+    return [c for c in _cars(mem) if not c["entered"]]
+
+
+def ghosts(mem) -> list[dict]:
+    """The blockers whose driver (same GUID) is already in with another car: a duplicate connection, not a driver who is loading."""
+    cars = _cars(mem)
+    inside = {c["guid"] for c in cars if c["entered"] and c["guid"]}
+    return [c for c in cars if not c["entered"] and c["guid"] in inside]
 
 
 def _look(inst) -> list[dict] | None:
@@ -185,6 +206,58 @@ def fire(server_id: int, kind: str) -> None:
     asyncio.run_coroutine_threadsafe(request(server_id, kind, source="auto"), _loop).add_done_callback(done)
 
 
+def _remove(inst, cars: list[dict]) -> None:
+    """Cut the connection out of acServer's car (Conn = nil): the slot is freed and the same GUID may come back. acServer does not tell the plugin nor the other
+    clients (measured on the local simulator, 5 scenarios, no crash); the manager's own sweep drops the car from its board."""
+    mem = gridtimes.Mem(inst.pid)
+    try:
+        for c in cars:
+            mem.write(c["ptr"] + CAR_CONN, b"\0\0\0\0")
+    finally:
+        mem.close()
+    log.warning("server %s: duplicated connections of a driver already in were removed: %s",
+                inst.server_id, ", ".join(f"{c['slot']} {c['name'] or '?'}" for c in cars))
+
+
+def _ghosts_of(inst) -> list[dict] | None:
+    try:
+        if not getattr(inst, "pid", None) or not gridtimes.known_binary(inst.pid, getattr(inst, "started_at", None)):
+            return None
+        mem = gridtimes.Mem(inst.pid)
+        try:
+            return ghosts(mem)
+        finally:
+            mem.close()
+    except (OSError, ValueError, struct.error) as e:
+        log.warning("server %s: acServer's memory could not be read: %s", inst.server_id, e)
+        return None
+
+
+async def ghost_tick(now: float | None = None) -> None:
+    """Every GHOST_EVERY_S: remove the duplicate connections of a driver who is already in, once they have gone GHOST_AFTER_S without entering. Only duplicates:
+    a car nobody else is driving is never removed (it only gets the unblock of the watchdog)."""
+    now = time.monotonic() if now is None else now
+    seen_now = set()
+    for inst in supervisor.live():
+        if _state.get(inst.server_id, {}).get("busy"):
+            continue
+        cars = await asyncio.to_thread(_ghosts_of, inst)
+        if not cars:
+            continue
+        old = []
+        for c in cars:
+            k = (inst.server_id, c["ptr"], c["guid"])
+            seen_now.add(k)
+            if now - _ghost_seen.setdefault(k, now) >= GHOST_AFTER_S:
+                old.append(c)
+        if old:
+            await asyncio.to_thread(_remove, inst, old)
+            for c in old:
+                _ghost_seen.pop((inst.server_id, c["ptr"], c["guid"]), None)
+    for k in [k for k in _ghost_seen if k not in seen_now]:   # entered, left or removed: forgotten
+        del _ghost_seen[k]
+
+
 async def watch_tick(now: float | None = None) -> None:
     """Lift the block of a practice / qualifying that is over and has not ended (the case that started all this). Not a race."""
     now = time.time() if now is None else now
@@ -201,11 +274,14 @@ async def watch_tick(now: float | None = None) -> None:
 
 
 async def watch_forever() -> None:
-    global _loop
+    global _loop, _ghost_last
     _loop = asyncio.get_running_loop()
     while True:
         try:
             await watch_tick()
+            if time.monotonic() - _ghost_last >= GHOST_EVERY_S:
+                _ghost_last = time.monotonic()
+                await ghost_tick()
         except Exception:
             log.exception("session switch watchdog failed")
         await asyncio.sleep(WATCH_EVERY_S)
