@@ -178,7 +178,7 @@ def tick(instances):
                     if entry["warnings"] == 0 or (entry["warnings"] == 1 and now - entry["warn_at"] >= 15):
                         text = ("required app missing / falta aplicación requerida: " + rule) if is_app else {"ai": "AI driving / conducción IA", "abs": "ABS forbidden / ABS prohibido", "tc": "TC forbidden / TC prohibido", "setup_diff": "locked setup differs / setup bloqueado diferente"}[rule]
                         inst.acsp.send(encode_send_chat(car_id, "Anti-cheat: " + text))
-                        metrics.enqueue(sid, "anticheat_warn", guid=guid, name=entry["name"], value=rule)
+                        metrics.enqueue(sid, "anticheat_warn", guid=guid, name=entry["name"], track=rule)   # (the rule is text: `value` is a float column, a string there made the insert fail and the warning never reached the metrics)
                         entry["warnings"] += 1
                         entry["warn_at"] = now
                     elif entry["warnings"] >= 2 and now - entry["warn_at"] >= KICK_AFTER_WARNS_S and now - entry["last"] <= 2 * REPORT_EVERY_S:   # (the evidence is still arriving: a driver who went silent is not kicked on old reports)
@@ -215,7 +215,7 @@ def _maybe_kick(inst, sid, guid, car_id, rule, entry, now, is_app=False):
         return
     inst.acsp.send(encode_kick_user(car_id))
     entry["kicked"] = True
-    metrics.enqueue(sid, "anticheat_kick", guid=guid, name=entry["name"], value=rule)
+    metrics.enqueue(sid, "anticheat_kick", guid=guid, name=entry["name"], track=rule)
     kicks, tripped = (_app_kicks, _app_tripped) if is_app else (_kicks, _tripped)
     hits = [t for t in kicks.get((sid, rule), []) if now - t <= BREAKER_WINDOW_S] + [now]
     kicks[(sid, rule)] = hits
