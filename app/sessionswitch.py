@@ -48,6 +48,10 @@ _ghost_seen: dict[tuple, float] = {}   # (server id, car pointer, guid) -> monot
 _ghost_last = 0.0
 
 
+class SwitchRefused(Exception):
+    """The change cannot be carried out (HTTP 409): `previous` with no earlier session or with an acServer whose memory is not the known one."""
+
+
 class SwitchBusy(Exception):
     """A change is already being carried out for this server (or one just finished and the request is a manual one)."""
 
@@ -109,12 +113,46 @@ def _lift(inst, cars: list[dict]) -> None:
                 inst.server_id, ", ".join(f"{c['slot']} {c['name'] or '?'}" for c in cars))
 
 
+def _index(inst) -> int | None:
+    """main.CurrentSessionIndex of a server whose memory we know, else None."""
+    try:
+        if not getattr(inst, "pid", None) or not gridtimes.known_binary(inst.pid, getattr(inst, "started_at", None)):
+            return None
+        mem = gridtimes.Mem(inst.pid)
+        try:
+            return struct.unpack("<i", mem.read(gridtimes.CURRENT_INDEX, 4))[0]
+        finally:
+            mem.close()
+    except (OSError, struct.error) as e:
+        log.warning("server %s: the session index could not be read: %s", inst.server_id, e)
+        return None
+
+
+def _set_index(inst, value: int) -> None:
+    mem = gridtimes.Mem(inst.pid)
+    try:
+        mem.write(gridtimes.CURRENT_INDEX, struct.pack("<i", value))
+    finally:
+        mem.close()
+
+
+def _send(inst, kind: str, back: int | None) -> bool:
+    """Send the packet. `previous` is a NEXT_SESSION that finds the index two below the session we are in (NextSession adds one): written right before the packet and only if
+    the session is still the one the request saw. False = it is not (acServer changed session by itself): nothing is sent."""
+    if kind == "previous":
+        if _index(inst) != back:
+            return False
+        _set_index(inst, back - 2)
+    inst.acsp.send(_packet(kind))
+    return True
+
+
 async def _alive(inst) -> bool:
     return supervisor.get(inst.server_id) is inst and inst.running and inst.acsp is not None
 
 
 def _packet(kind: str) -> bytes:
-    return acsp.encode_next_session() if kind == "next" else acsp.encode_restart_session()
+    return acsp.encode_restart_session() if kind == "restart" else acsp.encode_next_session()
 
 
 async def _unblock(inst, cars: list[dict], before: float) -> str | None:
@@ -152,7 +190,7 @@ async def _confirm(inst, before: float) -> str:
 
 
 async def request(server_id: int, kind: str, source: str = "manual", wait: bool = False) -> dict:
-    """Ask for a session change. `kind`: "next" | "restart"; `source`: "manual" (the panel: refused during the cooldown) | "auto" (the manager itself). Raises `SwitchBusy`.
+    """Ask for a session change. `kind`: "next" | "restart" | "previous" (the session before this one, with its configured length: NEXT_SESSION with the index set back; not from the first session); `source`: "manual" (the panel: refused during the cooldown) | "auto" (the manager itself). Raises `SwitchBusy`.
     Nobody blocking (the usual case): the packet goes out before this returns, as it always did. Somebody blocking: the wait and the unblocking happen after (`queued`).
     With `wait` the outcome is awaited and returned ("confirmed" | "moved" | "unconfirmed" | "gone"); otherwise it is followed in the background."""
     inst = supervisor.get(server_id)
@@ -164,11 +202,16 @@ async def request(server_id: int, kind: str, source: str = "manual", wait: bool 
     if source == "manual" and time.monotonic() - st["done"] < COOLDOWN_S:
         raise SwitchBusy("the session just changed")
     st["busy"] = True   # (no await between the check above and here: one change at a time on the loop)
+    back = None
     try:
         before = inst.acsp.session_started
+        if kind == "previous":
+            back = await asyncio.to_thread(_index, inst)
+            if back is None or back < 1:
+                raise SwitchRefused("there is no earlier session to go back to (first session, or acServer's memory is not the known build)")
         cars = await asyncio.to_thread(_look, inst)
-        if not cars:
-            inst.acsp.send(_packet(kind))
+        if not cars and not _send(inst, kind, back):
+            raise SwitchRefused("the session changed by itself; nothing was sent")
     except BaseException:
         st["busy"] = False
         raise
@@ -177,9 +220,13 @@ async def request(server_id: int, kind: str, source: str = "manual", wait: bool 
         try:
             out = await _unblock(inst, cars, before) if cars else None
             if out is None:
-                if cars:
-                    inst.acsp.send(_packet(kind))
-                out = await _confirm(inst, before)
+                if cars and not await asyncio.to_thread(_send, inst, kind, back):
+                    out = "moved"
+                else:
+                    out = await _confirm(inst, before)
+                    if out == "unconfirmed" and back is not None and await asyncio.to_thread(_index, inst) == back - 2:
+                        await asyncio.to_thread(_set_index, inst, back)   # nobody used the index we wrote: put it back
+                        log.warning("server %s: previous_session was not confirmed; the session index was put back", server_id)
             log.info("server %s: %s_session (%s): %s", server_id, kind, source, out)
             return out
         finally:
@@ -194,7 +241,7 @@ async def request(server_id: int, kind: str, source: str = "manual", wait: bool 
 def fire(server_id: int, kind: str) -> None:
     """For code that is not async (racecontrol): the manager's own change, from any thread. Never raises."""
     def done(fut) -> None:
-        if not fut.cancelled() and (e := fut.exception()) and not isinstance(e, (SwitchBusy, LookupError)):
+        if not fut.cancelled() and (e := fut.exception()) and not isinstance(e, (SwitchBusy, SwitchRefused, LookupError)):
             log.error("server %s: %s_session failed: %r", server_id, kind, e)
         elif not fut.cancelled() and e:
             log.info("server %s: %s_session not carried out: %s", server_id, kind, e)

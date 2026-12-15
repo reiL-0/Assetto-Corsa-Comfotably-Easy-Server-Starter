@@ -10,6 +10,7 @@ import pytest
 from app import gridtimes, sessionswitch as sw
 from app.live import acsp
 
+IDX = 0x200
 HDR, PTRS, CAR_AT, STRIDE, NAMES, GUIDS = 0x100, 0x140, 0x400, 0x300, 0x3000, 0x3800
 
 
@@ -53,12 +54,14 @@ class FakeMem:
 
 class FakeClient:
     def __init__(self, confirm=True):
-        self.session_started, self.sent, self.confirm = 1.0, [], confirm
+        self.session_started, self.sent, self.confirm, self.on_next = 1.0, [], confirm, None
         self.session = {"session_type": 1, "time_min": 15}
         self.session_t0 = time.time() - 3600
 
     def send(self, packet):
         self.sent.append(packet[0])
+        if self.on_next and packet[0] == 207:   # acServer: NextSession = index + 1
+            self.on_next()
         if self.confirm:
             self.session_started += 1
 
@@ -70,6 +73,7 @@ def world(monkeypatch):
     for name, v in (("WAIT_LOADING_S", 0.3), ("SELF_MOVE_S", 0.05), ("CONFIRM_S", 0.5), ("COOLDOWN_S", 0.4)):
         monkeypatch.setattr(sw, name, v)
     monkeypatch.setattr(gridtimes, "CARS", HDR)
+    monkeypatch.setattr(gridtimes, "CURRENT_INDEX", IDX)
     monkeypatch.setattr(gridtimes, "known_binary", lambda pid, started: True)
     w = SimpleNamespace(client=FakeClient(), mem=None, known=True)
     w.inst = SimpleNamespace(server_id=7, pid=1, started_at=0.0, running=True, acsp=w.client)
@@ -209,3 +213,46 @@ def test_an_unknown_build_is_never_written_by_the_ghost_sweep(world):
     run(sw.ghost_tick(now=1000.0))
     run(sw.ghost_tick(now=1000.0 + sw.GHOST_AFTER_S))
     assert world.mem.conn(1) != 0
+
+
+def _at_session(world, index, blocked=(), confirm=True):
+    world.mem = FakeMem(5, blocked=set(blocked))
+    world.mem.b[IDX:IDX + 4] = struct.pack("<i", index)
+    world.client.confirm = confirm
+    world.client.on_next = lambda: world.mem.b.__setitem__(slice(IDX, IDX + 4), struct.pack("<i", struct.unpack("<i", world.mem.b[IDX:IDX + 4])[0] + 1))
+    return lambda: struct.unpack("<i", world.mem.b[IDX:IDX + 4])[0]
+
+
+def test_previous_goes_back_one_session_with_a_single_next_packet(world):
+    index = _at_session(world, 2)
+    assert run(sw.request(7, "previous", wait=True)) == {"outcome": "confirmed"}
+    assert world.client.sent == [207] and index() == 1
+    index = _at_session(world, 1)   # qualifying -> practice: the index goes through -1
+    world.client.sent.clear(); sw._state.clear()
+    assert run(sw.request(7, "previous", wait=True)) == {"outcome": "confirmed"}
+    assert world.client.sent == [207] and index() == 0
+
+
+def test_previous_from_the_first_session_or_an_unknown_build_is_refused_and_nothing_is_written(world):
+    index = _at_session(world, 0)
+    with pytest.raises(sw.SwitchRefused):
+        run(sw.request(7, "previous"))
+    assert world.client.sent == [] and index() == 0 and not sw._state[7]["busy"]
+    index = _at_session(world, 2)
+    world.known = False
+    with pytest.raises(sw.SwitchRefused):
+        run(sw.request(7, "previous"))
+    assert world.client.sent == [] and index() == 2
+
+
+def test_previous_waits_for_the_ghost_to_be_lifted_and_then_goes_back(world):
+    index = _at_session(world, 2, blocked={3})
+    out = run(sw.request(7, "previous", wait=True))
+    assert out == {"outcome": "confirmed"} and world.mem.flag(3) == 1 and world.client.sent == [207] and index() == 1
+
+
+def test_previous_that_is_not_confirmed_puts_the_index_back(world):
+    index = _at_session(world, 2, confirm=False)
+    world.client.on_next = None   # the packet is lost: nobody uses the index
+    assert run(sw.request(7, "previous", wait=True)) == {"outcome": "unconfirmed"}
+    assert index() == 2 and world.client.sent == [207]

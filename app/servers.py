@@ -679,7 +679,7 @@ async def _switch(server_id: int, kind: str) -> dict:
     """One change at a time (app/sessionswitch.py): a second click while one is carried out, or just after, is a 409, not a second session."""
     try:
         return {"sent": True, **await sessionswitch.request(server_id, kind)}
-    except sessionswitch.SwitchBusy as e:
+    except (sessionswitch.SwitchBusy, sessionswitch.SwitchRefused) as e:
         raise HTTPException(409, str(e)) from e
     except LookupError as e:
         raise HTTPException(409, str(e)) from e
@@ -689,6 +689,14 @@ async def _switch(server_id: int, kind: str) -> dict:
 async def next_session(server_id: int, sess: SessionDep) -> dict:
     await asyncio.to_thread(_get, sess, server_id)
     return await _switch(server_id, "next")
+
+
+@steward.post("/{server_id}/previous_session")
+async def previous_session(server_id: int, sess: SessionDep) -> dict:
+    """Back to the session before this one (a practice that went on to qualifying), with its configured length. A race that is finished is closed by acServer itself
+    (it writes its result when it leaves the session, as with next_session)."""
+    await asyncio.to_thread(_get, sess, server_id)
+    return await _switch(server_id, "previous")
 
 
 @steward.post("/{server_id}/restart_session")
