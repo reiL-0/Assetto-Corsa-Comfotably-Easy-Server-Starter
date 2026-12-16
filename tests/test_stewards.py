@@ -40,8 +40,9 @@ def test_shadow_mode_records_one_incident_per_contact_and_off_records_nothing():
     sid = api.post(f"{V}/servers", json={"name": "st"}).json()["id"]
     c = acsp.ACSPClient(sid)
     c.cars = {0: {"driver_guid": A, "driver_name": "A"}, 1: {"driver_guid": B, "driver_name": "B"}}
+    api.put(f"{V}/servers/{sid}/stewards", json={"mode": "off"})   # (a new server is born in shadow)
     c._apply(_hit(0, 1))
-    assert _incidents(f"{V}/servers/{sid}/incidents").json() == []   # off by default
+    assert _incidents(f"{V}/servers/{sid}/incidents").json() == []
 
     assert api.put(f"{V}/servers/{sid}/stewards", json={"mode": "shadow"}).json()["stewards"] == "shadow"
     c._apply(_hit(0, 1))
@@ -124,6 +125,7 @@ def test_a_drivers_track_limit_report_becomes_an_incident_only_in_shadow_mode(mo
     monkeypatch.setattr(supervisor, "live", lambda: [SimpleNamespace(server_id=sid, acsp=c)])
     body = {"car_id": 3, "name": "ana", "ms": 1800, "wheels": 4, "speed": 120.5, "lap": 2, "spline": 0.4, "pos": [1.0, 2.0, 3.0]}
     url = f"{V}/servers/{sid}/stewards/report"
+    api.put(f"{V}/servers/{sid}/stewards", json={"mode": "off"})
     assert api.post(url, json=body).status_code == 204
     assert _incidents(f"{V}/servers/{sid}/incidents").json() == []   # off: ignored on purpose
     api.put(f"{V}/servers/{sid}/stewards", json={"mode": "shadow"})
@@ -213,7 +215,8 @@ def test_a_late_failure_does_not_free_the_key_of_a_newer_report(monkeypatch):
 
 
 def test_mode_off_when_the_writer_gets_there_is_ignored_and_counted(monkeypatch):
-    sid = api.post(f"{V}/servers", json={"name": "w4"}).json()["id"]   # off by default
+    sid = api.post(f"{V}/servers", json={"name": "w4"}).json()["id"]
+    api.put(f"{V}/servers/{sid}/stewards", json={"mode": "off"})
     c = acsp.ACSPClient(sid)
     c.cars = {0: {"driver_guid": A, "driver_name": "A"}}
     gate = _blocked_writer(monkeypatch)

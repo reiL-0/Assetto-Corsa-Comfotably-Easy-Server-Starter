@@ -161,6 +161,20 @@ def votes_blocked(srv: dict) -> bool:
     return all(str(srv.get(k)) == str(v) for k, v in BLOCK_VOTES.items())   # str: an uploaded server_cfg.ini keeps every value as text
 
 
+def with_vote_block(config: dict, session: dict | None) -> dict:
+    """The config acServer gets: votes blocked on EVERY server (owner, 2026-12-16: one vote restarted a finished race and its result was lost) unless the admin unticked the option for this session."""
+    if ((session or {}).get("options") or {}).get("block_votes") is False:
+        return config
+    return {**config, "SERVER": {**(config.get("SERVER") or {}), **BLOCK_VOTES}}
+
+
+def default_pace(body: SessionIn) -> SessionIn:
+    """A session that names no pace car (the default: "real" with no driver; an event or a preset that says nothing) gets the bot wherever the bot can drive. "off" is a choice and stays."""
+    if body.pace_source == "real" and not body.pace_steam_id and settings.pace_bot_steam_id and pitentry.bot_ready(body.track, body.track_config):
+        return body.model_copy(update={"pace_source": "bot"})
+    return body
+
+
 def _apply_options(cfg: dict, srv: dict, o: OptionsIn) -> None:
     """Write every option the form sent; leave the rest of the file alone."""
     was_blocked = votes_blocked(srv)   # before the loop below: a vote field sent in the same request would hide the block
@@ -283,7 +297,7 @@ def write_instance(s: Server) -> Path:
         link = d / name
         if bin_dir and not link.exists() and (bin_dir / name).is_dir():
             link.symlink_to(bin_dir / name)
-    (d / "cfg" / "server_cfg.ini").write_text(ini_generator.server_cfg(practicekeep.with_grip(s.config, (kept.grip if (kept := practicekeep.load(s.id)) else None)), ports(s.base_port), bool(s.welcome or csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session).strip()), csp.hub_enabled(s.csp_off), csp.min_build_for(s.csp_off), s.entry_list, csp.start_locked(s.csp_off)))
+    (d / "cfg" / "server_cfg.ini").write_text(ini_generator.server_cfg(practicekeep.with_grip(with_vote_block(s.config, s.session), (kept.grip if (kept := practicekeep.load(s.id)) else None)), ports(s.base_port), bool(s.welcome or csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session).strip()), csp.hub_enabled(s.csp_off), csp.min_build_for(s.csp_off), s.entry_list, csp.start_locked(s.csp_off)))
     (d / "cfg" / "entry_list.ini").write_text(ini_generator.entry_list(s.entry_list))
     welcome = d / "cfg" / "welcome.txt"
     extra = csp.extra_for(s.id, s.csp_extra, s.csp_off, s.session)
@@ -308,7 +322,8 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
         raise ServerError(400, f"this plan allows {settings.max_slots} slots per server at most (asked for {len(body.entries) or body.max_clients})")
     check_pitboxes(body.track, body.track_config, len(body.entries) or body.max_clients)
     skins = check_content(body, cars)
-    body = check_pace_lines(body, held)
+    asked = body.pace_source
+    body = check_pace_lines(default_pace(body), held)
     wanted_setups = {e.fixed_setup for e in body.entries if e.fixed_setup} | set(body.car_setups.values())
     missing_setups = sorted(n for n in wanted_setups if not (content.setups_dir() / f"{n}.ini").is_file())
     if missing_setups:
@@ -391,7 +406,9 @@ async def apply(sess: Session, s: Server, body: SessionIn, held: bool = False) -
         ]
     cap = min(settings.max_slots, content.pitboxes(body.track, body.track_config) or settings.max_slots)
     booked = book_pace_slot(s.entry_list, pace_guid_of(s.session) or "", body.pace_bot_car if body.pace_source == "bot" else "", cap)
-    if booked is None:
+    if booked is None and body.pace_source != asked == "real":   # (nobody asked for the bot: a full grid is loaded without it, as always)
+        s.session["pace_source"] = "real"
+    elif booked is None:
         if not held:   # (a scheduled event loading itself must still start)
             sess.rollback()
             raise ServerError(400, f"no slot left for the pace car: all {cap} are taken. Free one entry or run without a pace car")

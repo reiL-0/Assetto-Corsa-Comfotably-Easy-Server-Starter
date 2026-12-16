@@ -169,3 +169,17 @@ def test_lines_not_put_on_the_road_do_not_enable_the_bot():
     (pitentry.lines_path("botspa", "") / pitentry.ON_ROAD).unlink()
     r = api.post(f"{V}/servers/{sid}/apply", json={**BASE, "pace_source": "bot"})
     assert r.status_code == 409 and "upload the track again" in r.json()["detail"], r.text
+
+
+def test_the_default_bot_never_refuses_a_full_grid(monkeypatch):
+    sid = _setup()
+    _keep_lines("botspa")
+    monkeypatch.setattr(settings, "pace_bot_steam_id", "76561198000000100")
+    r = api.post(f"{V}/servers/{sid}/apply", json=BASE)
+    s = api.get(f"{V}/servers/{sid}").json()
+    assert r.status_code == 200 and s["session"]["pace_source"] == "bot" and s["entry_list"][-1]["GUID"] == "76561198000000100", r.text
+    monkeypatch.setattr(content, "pitboxes", lambda *a: 1)
+    full = {**BASE, "max_clients": 1, "entries": [{"model": "botbmw", "guid": "76561198000000011"}]}
+    r = api.post(f"{V}/servers/{sid}/apply", json=full)
+    s = api.get(f"{V}/servers/{sid}").json()
+    assert r.status_code == 200 and s["session"]["pace_source"] == "real" and len(s["entry_list"]) == 1, r.text
