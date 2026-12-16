@@ -363,6 +363,8 @@ class RaceControl:
         self._still_from: dict[int, float] = {}    # car id -> since when it stands still in this visit
         self._still_for: dict[int, float] = {}     # car id -> the longest it stood still in this visit
         self.mpit_stops: dict[str, int] = {}       # who (`_mpit_key`) -> valid mandatory stops made
+        self.pit_stops: dict[int, int] = {}        # car id -> pit visits it stood still in (the live board's «Paradas»; counted once, when the visit closes)
+        self.tyre_now: dict[int, str] = {}         # car id -> the compound its hub last said (short name, else the index): the live board's «Neum.»
 
     def audit(self, kind, **fields):
         session = self.session_ref if isinstance(self.session_ref, dict) else {}
@@ -1291,6 +1293,9 @@ class RaceControl:
         """The hub of that car says whether it is in the pit lane. Only a yes is kept (a no never cancels one), and it expires: see the module docstring. `kmh` = the manager's own reading of the car's speed
         (a visit in which the car stood still is a stop, not a drive-through); a no ends the visit (`_close_visit`)."""
         self._hub_seen[car_id] = self.clock.time() if now is None else now   # (recorded with this call: no second tape entry)
+        c = (stop or {}).get("cname") or (stop or {}).get("cto")
+        if c is not None and car_id != self.pace_car:
+            self.tyre_now[car_id] = str(c)
         if not in_pit:
             with _lock:
                 if car_id in self.stopgos:   # (left the pit lane: what it had stood does not count)
@@ -1857,6 +1862,8 @@ class RaceControl:
         self._visit_stopped.discard(car)
         if start is None:
             return
+        if stopped and car != self.pace_car:
+            self.pit_stops[car] = self.pit_stops.get(car, 0) + 1
         served_pen = {p["id"] for p in self.penalties if p["car_id"] == car and start > self._pen_at.get(p["id"], float("inf"))}
         if not stopped and served_pen:   # the drive-through the director (or a ladder step) listed is served by the pass: it leaves the list, or it would block every later one of this car for the whole session
             self.penalties = [p for p in self.penalties if p["id"] not in served_pen]
@@ -2732,6 +2739,23 @@ def on_excursion(server_id: int, session: object, car_id: int, ms: int, lap: int
     rc = _states.get(server_id)
     if rc and rc.session_ref is session:
         rc.give_back_report(car_id, time.time() if now is None else now, ms, lap, spline)
+
+
+def annotate_pits(server_id: int, session: object, lb: dict) -> dict:
+    """The live board's «Paradas» and «Neum.»: `PitStops` (visits in which the car stood still) and `TyreCompound` (what its hub last said), added to each driver of `lb` that has any. Additive: a site
+    that does not know the keys ignores them."""
+    with _lock:
+        rc = _states.get(server_id)
+        if not rc or rc.session_ref is not session:
+            return lb
+        stops, tyres = dict(rc.pit_stops), dict(rc.tyre_now)
+    for e in lb.get("ConnectedDrivers", []) + lb.get("DisconnectedDrivers", []):
+        cid = e["CarInfo"]["CarID"]
+        if cid in stops:
+            e["PitStops"] = stops[cid]
+        if cid in tyres:
+            e["TyreCompound"] = tyres[cid]
+    return lb
 
 
 def on_cuts(server_id: int, session: object, car_id: int, n: int, from_client: bool = False) -> None:

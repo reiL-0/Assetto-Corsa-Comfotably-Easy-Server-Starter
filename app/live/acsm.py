@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from app import csp, endurance, practicekeep, records, supervisor
+from app.live import racecontrol
 from app.live.board import LiveBoard
 from app.content import _read_json, _tracks_dir
 
@@ -29,7 +30,8 @@ def leaderboard(server_id: int) -> dict:
         raise HTTPException(409, "server not running")  # 4xx, not 5xx: a stopped server is normal and must not count as a manager error; sites treat a failed fetch as "offline"
     if inst.acsp:
         board = inst.acsp.board
-        return _with_classes(server_id, endurance.annotate(board.leaderboard(), board.drivers, board.shared, time.time()))
+        lb = racecontrol.annotate_pits(server_id, board.session, board.leaderboard())
+        return _with_classes(server_id, endurance.annotate(lb, board.drivers, board.shared, time.time()))
     out = inst.logboard.board.leaderboard()   # no plugin socket (yet): the same table read from acServer's log
     info = _read_json(inst.cwd / "info.json")
     track, _, config = csp.clean_track(str(info.get("track", ""))).partition("-")
