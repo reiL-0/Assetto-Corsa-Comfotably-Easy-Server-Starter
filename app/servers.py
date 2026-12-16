@@ -48,6 +48,7 @@ from app.schemas.servers import (  # noqa: F401 - re-exported: other modules imp
     LiveWeatherIn,
     WeatherPlanIn,
     CspWeatherIn,
+    LiveTimeIn,
     CspExtraIn,
     CspScriptsIn,
     LimitsIn,
@@ -387,6 +388,18 @@ def send_csp_weather(server_id: int, body: CspWeatherIn, sess: SessionDep) -> di
     text = cspweather.command({**body.model_dump(), "upcoming": body.current if body.upcoming is None else body.upcoming}, int(time.time()))
     _acsp(server_id).send(acsp.encode_broadcast_chat(text))
     return {"sent": True, "chars": len(text)}
+
+
+@steward.post("/{server_id}/live_time")
+async def set_live_time(server_id: int, body: LiveTimeIn, sess: SessionDep) -> dict:   # async: the director is a task of the event loop
+    """Change the time of day of the running session now (the weather plan's clock; see WeatherDirector.set_time). Not saved: the next start goes back to the start time of the form.
+    409 when no plan is running (the server's own weather has no clock we can move): save a CSP weather first."""
+    _get(sess, server_id)
+    inst = supervisor.get(server_id)
+    if not inst or not inst.running or not inst.director:
+        raise HTTPException(409, "no CSP weather plan is running on this server")
+    inst.director.set_time(body.time)
+    return {"time": body.time}
 
 
 @router.put("/{server_id}/csp_extra", response_model=ServerOut)
