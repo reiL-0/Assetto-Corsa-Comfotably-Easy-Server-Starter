@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from test_fake_client import PLUGIN_ME, PLUGIN_SRV, sim_copy, spawn_acserver
 
 from app import sessionpatch, timeline
 from app.live import acsp
@@ -65,10 +66,10 @@ SIM = Path(os.environ.get("ACM_TEST_ACSERVER_SIM", Path.home() / "Documents/acse
 @pytest.mark.skipif(not (SIM / "acServer").exists(), reason="needs the local acServer simulator (ACM_TEST_ACSERVER_SIM): the real binary the patch belongs to")
 def test_the_real_acserver_grows_to_the_sequence_and_plays_every_session(tmp_path):
     log = open(tmp_path / "srv.log", "w")
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=log, stderr=subprocess.STDOUT)   # our child: ptrace is allowed under Yama scope 1 too
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=log, stderr=subprocess.STDOUT)   # our child: ptrace is allowed under Yama scope 1 too
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 19602))
-    send = lambda b: s.sendto(b, ("127.0.0.1", 19601))
+    s.bind(("127.0.0.1", PLUGIN_ME))
+    send = lambda b: s.sendto(b, ("127.0.0.1", PLUGIN_SRV))
     try:
         time.sleep(3)
         threading.Timer(1.0, lambda: send(acsp.encode_restart_session())).start()
@@ -152,10 +153,10 @@ def test_install_gives_up_when_the_server_is_replaced_meanwhile(monkeypatch):
 @pytest.mark.skipif(not (SIM / "acServer").exists(), reason="needs the local acServer simulator (ACM_TEST_ACSERVER_SIM)")
 def test_a_failed_patch_leaves_the_real_acserver_running_and_it_can_be_grown_afterwards(tmp_path):
     import struct
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 19602))
-    send = lambda b: s.sendto(b, ("127.0.0.1", 19601))
+    s.bind(("127.0.0.1", PLUGIN_ME))
+    send = lambda b: s.sendto(b, ("127.0.0.1", PLUGIN_SRV))
     state = lambda: Path(f"/proc/{srv.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
     def index():
         with open(f"/proc/{srv.pid}/mem", "rb", 0) as f:
@@ -181,7 +182,7 @@ def test_a_failed_patch_leaves_the_real_acserver_running_and_it_can_be_grown_aft
 
 @pytest.mark.skipif(not (SIM / "acServer").exists(), reason="needs the local acServer simulator (ACM_TEST_ACSERVER_SIM)")
 def test_a_cancelled_patch_puts_everything_back(tmp_path):
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cancel = threading.Event()
     try:
         time.sleep(3)
@@ -201,9 +202,9 @@ def test_a_patch_that_fails_halfway_gives_the_thread_back_unharmed(tmp_path, mon
     """What crashed the staging server: the thread that hit the breakpoint was let go one byte into an instruction. Here the call to makeslice is aimed at an address that faults: the patch must abort, the thread
     must go back to the start of broadcastSession (the restart then completes) and the server must still be the three-session server it was."""
     import struct
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 19602))
+    s.bind(("127.0.0.1", PLUGIN_ME))
     armed = threading.Event()
     def length():
         with open(f"/proc/{srv.pid}/mem", "rb", 0) as f:
@@ -212,7 +213,7 @@ def test_a_patch_that_fails_halfway_gives_the_thread_back_unharmed(tmp_path, mon
     try:
         time.sleep(3)
         monkeypatch.setattr(sessionpatch, "MAKESLICE", 0x1000)   # nothing is mapped there
-        job = threading.Thread(target=lambda: s.sendto(acsp.encode_restart_session(), ("127.0.0.1", 19601)) if armed.wait(10) else None)
+        job = threading.Thread(target=lambda: s.sendto(acsp.encode_restart_session(), ("127.0.0.1", PLUGIN_SRV)) if armed.wait(10) else None)
         job.start()
         with pytest.raises(RuntimeError, match="signal"):
             sessionpatch.grow(srv.pid, [0, 1, 2, 0, 2], 20, None, armed)
@@ -220,7 +221,7 @@ def test_a_patch_that_fails_halfway_gives_the_thread_back_unharmed(tmp_path, mon
         time.sleep(1.0)
         assert srv.poll() is None, "the server died"
         assert length() == 3
-        s.sendto(acsp.encode_next_session(), ("127.0.0.1", 19601))   # still answers its plugin
+        s.sendto(acsp.encode_next_session(), ("127.0.0.1", PLUGIN_SRV))   # still answers its plugin
         time.sleep(1.0)
         assert srv.poll() is None
     finally:
@@ -239,13 +240,13 @@ def test_the_helper_process_reports_why_it_could_not_do_it():
 def test_the_helper_process_grows_the_real_acserver(tmp_path):
     """The real path of `install`: a separate process does the ptrace. Needs ptrace_scope 0 (the VPS) or the tracer to be the server's parent: where neither is true the helper is refused and the test says so."""
     import asyncio
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 19602))
+    s.bind(("127.0.0.1", PLUGIN_ME))
     try:
         time.sleep(3)
         try:
-            what = asyncio.run(sessionpatch._run_helper(srv.pid, [0, 1, 2, 0, 2], lambda: s.sendto(acsp.encode_restart_session(), ("127.0.0.1", 19601))))
+            what = asyncio.run(sessionpatch._run_helper(srv.pid, [0, 1, 2, 0, 2], lambda: s.sendto(acsp.encode_restart_session(), ("127.0.0.1", PLUGIN_SRV))))
         except RuntimeError as e:
             if "not permitted" in str(e).lower() or "permission denied" in str(e).lower():
                 pytest.skip(f"ptrace between sibling processes is refused here (Yama): {e}")
@@ -334,8 +335,8 @@ def test_the_original_waits_come_from_the_config_with_acservers_own_defaults():
 
 
 @pytest.mark.skipif(not (SIM / "acServer").exists(), reason="needs the local acServer simulator (ACM_TEST_ACSERVER_SIM)")
-def test_the_real_acserver_takes_the_waits_and_refuses_what_is_not_plausible():
-    srv = subprocess.Popen(["./acServer"], cwd=SIM, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def test_the_real_acserver_takes_the_waits_and_refuses_what_is_not_plausible(tmp_path):
+    srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(3)
         assert sessionpatch.read_waits(srv.pid) == (60_000, 30_000)   # RACE_OVER_TIME=60 and RESULT_SCREEN_TIME=30 of the sim's config, in ms
