@@ -31,6 +31,8 @@ def leaderboard(server_id: int) -> dict:
     if inst.acsp:
         board = inst.acsp.board
         lb = racecontrol.annotate_pits(server_id, board.session, board.leaderboard())
+        if inst.director:   # (ours: the simulated clock of the running weather plan, for the live pages and the external API)
+            lb["TimeOfDay"], lb["TimeMultiplier"] = inst.director.clock_hhmm(), inst.director.mult
         return _with_classes(server_id, endurance.annotate(lb, board.drivers, board.shared, time.time()))
     out = inst.logboard.board.leaderboard()   # no plugin socket (yet): the same table read from acServer's log
     info = _read_json(inst.cwd / "info.json")

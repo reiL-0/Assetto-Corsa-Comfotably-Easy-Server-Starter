@@ -166,6 +166,7 @@ def test_live_time_moves_the_clock_at_once_and_keeps_the_track_offset(monkeypatc
         await asyncio.sleep(0.1)   # the loop was waiting 60 s: only the wake-up makes it speak now
         got = len(sent) - n
         unix = d._unix()
+        assert d.clock_hhmm() == "07:30"
         Inst.running = False
         d.wake.set()
         await asyncio.sleep(0.05)

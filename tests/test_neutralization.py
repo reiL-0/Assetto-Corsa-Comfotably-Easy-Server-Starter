@@ -895,10 +895,11 @@ def test_pit_stops_count_once_per_visit_where_the_car_stood_still_and_keep_the_l
     rc.report_pit(3, False, 1120.0, stop={"cfrom": 2, "cto": 4})
     rc.report_pit(3, False, 1121.0)                        # a second «out» for the same visit counts nothing
     assert rc.pit_stops[3] == 1 and rc.tyre_now[3] == "4"   # (no name: the index)
+    rc.report_pit(5, True, 2000.0, kmh=60)                 # car 5 is in the pit lane now
     lb = {"ConnectedDrivers": [{"CarInfo": {"CarID": 3}}, {"CarInfo": {"CarID": 5}}], "DisconnectedDrivers": []}
     rcm._states[9] = rc
     try:
         out = rcm.annotate_pits(9, rc.session_ref, lb)["ConnectedDrivers"]
     finally:
         rcm._states.pop(9, None)
-    assert (out[0]["PitStops"], out[0]["TyreCompound"]) == (1, "4") and "PitStops" not in out[1]
+    assert (out[0]["PitStops"], out[0]["TyreCompound"]) == (1, "4") and "PitStops" not in out[1] and "InPitLane" not in out[0] and out[1]["InPitLane"] is True

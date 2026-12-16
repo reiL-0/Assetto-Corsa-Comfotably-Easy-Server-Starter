@@ -58,6 +58,10 @@ class WeatherDirector:
         self.clock0, self.sent_key = time.monotonic(), None
         self.wake.set()
 
+    def clock_hhmm(self) -> str:
+        """The time of day the clients see now, at the track (HH:MM)."""
+        return datetime.fromtimestamp(self._unix() + (self.off or 0), UTC).strftime("%H:%M")
+
     def _unix(self) -> int:
         return int(self.t0.timestamp() + (time.monotonic() - self.clock0) * self.mult)
 

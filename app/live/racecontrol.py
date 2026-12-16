@@ -2748,13 +2748,15 @@ def annotate_pits(server_id: int, session: object, lb: dict) -> dict:
         rc = _states.get(server_id)
         if not rc or rc.session_ref is not session:
             return lb
-        stops, tyres = dict(rc.pit_stops), dict(rc.tyre_now)
+        stops, tyres, lane = dict(rc.pit_stops), dict(rc.tyre_now), set(rc._visit_start)
     for e in lb.get("ConnectedDrivers", []) + lb.get("DisconnectedDrivers", []):
         cid = e["CarInfo"]["CarID"]
         if cid in stops:
             e["PitStops"] = stops[cid]
         if cid in tyres:
             e["TyreCompound"] = tyres[cid]
+        if cid in lane:
+            e["InPitLane"] = True   # (what the car's hub says: a car without it never has the key)
     return lb
 
 
