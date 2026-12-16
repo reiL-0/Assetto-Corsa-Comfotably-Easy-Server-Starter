@@ -41,7 +41,7 @@ PRACTICE_QUALY = (1, 2)   # ACSP session types where kick may act
 
 def mode(sess, server_id):
     row = sess.get(Setting, "anticheat_action")
-    value = (row.value or {}).get(str(server_id), "off") if row and isinstance(row.value, dict) else "off"
+    value = (row.value or {}).get(str(server_id), "warn") if row and isinstance(row.value, dict) else "warn"
     return value if value in ("off", "warn", "kick") else "off"
 
 
