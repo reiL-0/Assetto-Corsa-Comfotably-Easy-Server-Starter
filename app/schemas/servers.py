@@ -125,6 +125,7 @@ class ServerOut(BaseModel):
     csp_scripts: dict[str, bool] = {}  # {hub, trainer, nascar}: which OPR CSP scripts this server sends (app/csp.py)
     weather_plan: dict | None = None  # played to CSP clients as hidden chat commands (app/live/cspweather.py)
     session: dict | None = None  # the last SessionIn applied through /apply (None for a server never set up from the panel)
+    max_slots: int = 50  # the most cars one server of this installation may hold (the plan's cap, ACM_MAX_SLOTS): the panel keeps the places within it
 
 
 def weather_limits(ambient, road, ambient_var, road_var, wind_min, wind_max) -> None:
@@ -310,6 +311,7 @@ class SessionIn(BaseModel):
     race_min: int | None = Field(default=None, ge=0, le=UNLIMITED_MIN)  # a timed race (endurance) instead of laps; not both; UNLIMITED_MIN = no end
     race_est_min: int | None = Field(default=None, ge=0, le=1440)  # how long a race BY LAPS lasts for the session clock of a stopped server (app/timeline.py): 0 = the default of 20 minutes; left out = the server keeps the one it has. Not sent to acServer
     car_counts: dict[str, Annotated[int, Field(strict=True, ge=0, le=MAX_SLOTS)]] | None = None   # open slots per model («5 of this, 2 of that»); then `cars` and `max_clients` follow from it. Ignored with `entries`
+    car_counts_fixed: dict[str, Annotated[int, Field(strict=True, ge=1, le=MAX_SLOTS)]] | None = None   # which of the numbers the panel dealt were TYPED by the admin (the rest are shared out of the total): only the panel reads it back, nothing here acts on it. Kept with `entries` too (car_counts is not)
     pace_kmh: int | None = Field(default=None, ge=30, le=250)   # the speed the pace car leads at when this session names him (the same range as a VSC: PACE_MIN..PACE_MAX of app/live/racecontrol.py); None = 120. The director's own choice in the live panel stands over it
     pace_source: Literal["off", "bot", "real"] = "real"   # who is the pace car: "real" = the driver of `pace_steam_id` (a person, as always), "bot" = the pace bot of this server (ops/pace_bot.py; its SteamID is the manager's `pace_bot_steam_id`), "off" = nobody (the cautions run without a pace car). An older session without it is "real"
     pace_bot_car: str = Field(default="", max_length=80)   # the car of the pace bot (one of `cars`): one free slot of it is booked for the bot. "" = whatever free slot acServer gives it

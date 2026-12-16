@@ -167,3 +167,22 @@ def test_session_ballast_restrictor_and_random_skins():
     assert r.status_code == 200, r.text
     got = api.get(f"{V}/servers/{sid}").json()["entry_list"][0]
     assert (got["BALLAST"], got["RESTRICTOR"]) == (50, 5)
+
+
+def test_which_counts_were_typed_is_kept_and_the_plan_cap_is_told():
+    """The panel deals the places (a typed number is fixed, the blank cars share the rest) and the manager keeps only what was dealt: `car_counts_fixed` is how a reopened form knows which were typed (also with reserved entries, which drop car_counts)."""
+    _install()
+    sid = _server()
+    r = api.post(f"{V}/servers/{sid}/apply", json={**COUNTS, "car_counts": {"bmw": 1, "audi": 6}, "car_counts_fixed": {"bmw": 1}})
+    assert r.status_code == 200, r.text
+    out = api.get(f"{V}/servers/{sid}").json()
+    assert out["session"]["car_counts_fixed"] == {"bmw": 1} and out["session"]["car_counts"] == {"bmw": 1, "audi": 6}
+    assert out["max_slots"] == settings.max_slots
+    r = api.post(f"{V}/servers/{sid}/apply", json={**COUNTS, "car_counts_fixed": None})
+    assert r.status_code == 200 and api.get(f"{V}/servers/{sid}").json()["session"]["car_counts_fixed"] is None   # an older panel sends none
+
+
+@pytest.mark.parametrize("fixed", [{"bmw": 0}, {"bmw": -1}, {"bmw": True}, {"bmw": 51}, {"bmw": "2"}])
+def test_car_counts_fixed_is_validated(fixed):
+    _install()
+    assert api.post(f"{V}/servers/{_server()}/apply", json={**COUNTS, "car_counts_fixed": fixed}).status_code == 422
