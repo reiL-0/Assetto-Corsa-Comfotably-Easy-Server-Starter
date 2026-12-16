@@ -69,7 +69,7 @@ def resolve(body):
     fams = load()
     if not fams:
         return body
-    if not ({*body.cars, *(body.car_counts or ()), *body.car_setups, *(e.model for e in body.entries)} & fams.keys()):
+    if not ({*body.cars, *(body.car_counts or ()), *(body.car_counts_fixed or ()), *body.car_setups, *(e.model for e in body.entries)} & fams.keys()):
         return body
     def pick(c: str) -> str:
         f = fams.get(c)
@@ -83,9 +83,15 @@ def resolve(body):
         counts = {}
         for c, n in body.car_counts.items():
             counts[pick(c)] = counts.get(pick(c), 0) + n
+    fixed = None
+    if body.car_counts_fixed is not None:
+        fixed = {}
+        for c, n in body.car_counts_fixed.items():
+            fixed[pick(c)] = fixed.get(pick(c), 0) + n
     return body.model_copy(update={
         "cars": list(dict.fromkeys(pick(c) for c in body.cars)),
         "car_counts": counts,
+        "car_counts_fixed": fixed,
         "car_setups": {pick(c): s for c, s in body.car_setups.items()},
         "pace_bot_car": pick(body.pace_bot_car) if body.pace_bot_car else "",
         "entries": [e.model_copy(update={"model": pick(e.model)}) for e in body.entries],

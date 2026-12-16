@@ -86,6 +86,7 @@ def _out(s: Server) -> ServerOut:
         csp_scripts={k: k not in csp.scripts_off(s.csp_off) for k in ("hub", "trainer", "nascar")},
         weather_plan=s.weather_plan,
         session=s.session,
+        max_slots=settings.max_slots,
         integrity=s.integrity,
         integrity_extras=s.integrity_extras,
     )
