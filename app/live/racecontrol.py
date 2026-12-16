@@ -250,6 +250,7 @@ class RaceControl:
         self.yellowjudge = PassJudge(15.0)                   # no overtaking under a plain yellow (the same judge as the VSC/FCY one, its own instance)
         self._yellow_id = 0
         self._was_yellow = False
+        self._formation_moving = False                       # a formation is judged only from its launch: the order of a standing grid is not trusted
         self.flag_dt_open: dict[tuple, tuple[int, float]] = {}   # blue drive-throughs not served yet: due key -> (car, issued at)
         self.mpit_done: set[str] = set()                     # drivers whose mandatory stop (rule `mandatory_pit`) is made: by guid, so a reconnection keeps it
         self.mpit_compounds: dict[str, set[int]] = {}        # driver -> the tyre compounds his hub said he ran (before and after each tyre change): two of them for `two_compounds`
@@ -503,7 +504,7 @@ class RaceControl:
             f1 = FORMATION_MODE.get(self.server_id) == "f1"
             if not ((self.pace_car is not None or f1) and self.flag == "green" and (self.nascar is None or self.nascar.laps == 0) and not self.formation):   # (an F1 start needs no pace car: the pole sitter leads)
                 return False
-            self.formation = True
+            self.formation, self._formation_moving = True, False
             self._f1 = {"phase": "lap", "t": self.clock.monotonic(), "still": {}, "warned": False, "go_at": None} if f1 else None
             self.pace_live = None
             step = START_HOLD_STEP_S.get(self.server_id, 0.0)
@@ -2122,6 +2123,10 @@ class RaceControl:
             active = yellow and mode != "off" and "yellow" not in self.auto_off and not self.caution and not self.nascar and self._sanctioned()
             self.yellowjudge.window_s = float(rule["window_s"])
             pc = self.pace_car
+            if self.formation and not self._formation_moving:   # (2026-12-16: the pole car was told it had passed two cars behind it, 4 s after the launch)
+                field = sorted(v for c, v in speeds.items() if c != pc)
+                self._formation_moving = bool(field) and field[len(field) // 2] > 30.0
+                active = active and self._formation_moving
             in_pit = {car for car, t in self._pit_seen.items() if now - t < PIT_EXEMPT_FOR} | self.boxed   # (standing in a pit box: not judged)
             for e in self.yellowjudge.step(mono, self._yellow_id, active, {c: s for c, s in samples.items() if c != pc}, {c: v for c, v in speeds.items() if c != pc}, in_pit):
                 if e[0] == "open":
@@ -2129,7 +2134,7 @@ class RaceControl:
                 elif e[0] == "cleared":
                     self.flag_new.append({"msg": "yellow_cleared", "car": e[1], "live": mode == "live"})
                 else:
-                    self.audit("no_pass", decision={"kind": "yellow_due", "car": e[1]}, executed=mode == "live")
+                    self.audit("no_pass", decision={"kind": "yellow_due", "car": e[1], "evidence": next((x["evidence"] for x in reversed(self.yellowjudge.log) if x["car"] == e[1]), None)}, executed=mode == "live")
                     if mode == "live":
                         self._flag_sanction("yellow", e[1], rule, now)
 

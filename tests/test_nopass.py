@@ -137,3 +137,108 @@ def test_passing_a_damaged_car_crawling_far_under_the_others_is_never_owed_but_a
     assert [o["car"] for o in j.open()] == [2]
     ev = run(j, {1: lambda t: 0.5, 2: lambda t: 0.51, 3: third}, 4.0, 6.0, speeds=sp)   # the creditor then slows to a crawl (damaged): nothing owed to it
     assert ("cleared", 2) in ev and not [e for e in ev if e[0] == "due"], ev
+
+
+# --- 2026-12-16, owner: the audit of the 22 yellow penalties of OPR and Grid. Synthetic versions of the real cases (speeds as logged).
+
+def drive(j, pos, speed, seconds, t0=0.0, gens=None):
+    """pos / speed: {car: fn(t) -> progress / km/h}, t absolute. -> all events."""
+    ev, t = [], t0
+    while t < seconds:
+        samples = {c: Sample(f(t), 1, (gens or {}).get(c, 0), t, 0.0) for c, f in pos.items()}
+        ev += j.step(t, 1, True, samples, {c: f(t) for c, f in speed.items()}, set())
+        t += 0.2
+    return ev
+
+
+def const(v):
+    return lambda t: v
+
+
+def opened(ev):
+    return [e[1] for e in ev if e[0] == "open"]
+
+
+def test_a_car_that_spun_and_is_accelerating_again_may_still_be_passed_for_a_while():
+    v1 = lambda t: 30.0 if t < 1 else 50.0 if t < 7 else 130.0   # crawling, then back at pace at t=7
+    sp = {1: v1, 2: const(120.0), 3: const(120.0)}
+    pos = lambda t_pass: {1: const(0.5), 2: pass_at(t_pass), 3: const(0.8)}
+    assert opened(drive(PassJudge(), pos(10.0), sp, 16.0)) == [], "3 s after it sped up: still the pass of a slow car"
+    assert opened(drive(PassJudge(), pos(25.0), sp, 32.0)) == [2], "18 s later it is racing again: the pass counts"
+
+
+def test_a_speeder_does_not_make_a_car_at_pace_look_slow():
+    """Grid 2026-12-09: 3 cars, one at 227 passed one following the pace car at 115. The median said 115 was limping."""
+    sp = {1: const(115.0), 2: const(227.0), 3: const(227.0)}
+    assert opened(drive(PassJudge(), {1: const(0.5), 2: pass_at(8.0), 3: const(0.8)}, sp, 16.0)) == [2]
+
+
+def test_a_field_that_is_standing_leaves_no_slow_memory():
+    v = lambda t: 0.0 if t < 10 else 140.0
+    j = PassJudge()
+    drive(j, {1: const(0.5), 2: const(0.8), 3: const(0.2)}, {1: v, 2: v, 3: v}, 10.0)
+    assert not j._slow_until
+
+
+def test_retaking_a_place_from_a_car_that_was_told_to_give_it_back_is_free_even_if_the_debt_was_dropped():
+    """OPR 2026-12-15 22:46: car 2 passed car 1, was told to give it back, car 1 went slow (debt dropped), car 1 retook and got the drive-through."""
+    j = PassJudge()
+    slow = {1: const(30.0), 2: const(120.0), 3: const(120.0)}
+    fine = {c: const(120.0) for c in (1, 2, 3)}
+    pos = {1: const(0.5), 2: pass_at(3.0), 3: const(0.8)}
+    assert opened(drive(j, pos, fine, 6.0)) == [2]
+    ev = drive(j, {1: const(0.5), 2: const(0.51), 3: const(0.8)}, slow, 9.0, t0=6.0)
+    assert ("cleared", 2) in ev and j.open() == []
+    retake = {1: lambda t: 0.49 + 0.01 * min(4.0, max(0.0, t - 25.0)), 2: const(0.51), 3: const(0.8)}
+    assert opened(drive(j, retake, fine, 34.0, t0=9.0)) == [], "it was his place"
+
+
+def test_the_right_to_retake_is_spent_once():
+    j = PassJudge()
+    fine = {c: const(120.0) for c in (1, 2, 3)}
+    assert opened(drive(j, {1: const(0.5), 2: pass_at(3.0), 3: const(0.8)}, fine, 6.0)) == [2]
+    back = {1: const(0.5), 2: lambda t: 0.51 - 0.02 * min(1.0, (t - 6.0) / 2.0), 3: const(0.8)}
+    assert ("cleared", 2) in drive(j, back, fine, 14.0, t0=6.0), "given back the normal way"
+    assert not j._reclaim, "the place is back with its owner: nothing left to reclaim"
+
+
+def test_a_reconnected_driver_does_not_inherit_the_right_to_retake():
+    j = PassJudge()
+    fine = {c: const(120.0) for c in (1, 2, 3)}
+    drive(j, {1: const(0.5), 2: pass_at(3.0), 3: const(0.8)}, fine, 6.0)
+    drive(j, {1: const(0.5), 2: const(0.51), 3: const(0.8)}, {1: const(30.0), 2: const(120.0), 3: const(120.0)}, 9.0, t0=6.0)
+    g = {1: 1}
+    drive(j, {1: const(0.49), 2: const(0.51), 3: const(0.8)}, fine, 25.0, t0=9.0, gens=g)
+    retake = {1: lambda t: 0.49 + 0.01 * min(4.0, max(0.0, t - 26.0)), 2: const(0.51), 3: const(0.8)}
+    assert opened(drive(j, retake, fine, 36.0, t0=25.0, gens=g)) == [1]
+
+
+def test_the_penalty_leaves_its_evidence():
+    j = PassJudge(15.0)
+    fine = {1: const(105.0), 2: const(150.0), 3: const(120.0)}
+    ev = drive(j, {1: const(0.5), 2: pass_at(3.0), 3: const(0.8)}, fine, 30.0)
+    assert [e[1] for e in ev if e[0] == "due"] == [2]
+    assert j.log[-1]["evidence"] == {1: {"passer_kmh": 150, "passed_kmh": 105}}
+
+
+def test_a_formation_is_not_judged_until_the_field_is_moving():
+    """OPR 2026-12-15 22:46: the pole car was told it had passed two cars that started behind it, 4 s after the launch."""
+    from app.live.racecontrol import RACE_TYPE, RaceControl
+
+    rc = RaceControl({"session_type": RACE_TYPE})
+    rc.pace_car = 9
+    assert rc.start_formation()
+    seen = []
+    rc.yellowjudge.step = lambda now, fid, active, *a: seen.append(active) or []
+    for t, v in [(1, 0.0), (2, 0.0), (3, 90.0), (4, 20.0)]:
+        rc.yellow_tick({c: Sample(0.1 * c, 1, 0, t, 0.0) for c in (1, 2, 3)}, {1: v, 2: v, 3: v, 9: 100.0}, float(t), 1000.0 + t)
+    assert seen == [False, False, True, True], "off while it stands (the pace car does not count), on from the launch, and it stays on"
+
+
+def test_a_new_flag_does_not_inherit_how_long_a_car_had_been_slow():
+    j = PassJudge()
+    sp = {1: 55.0, 2: 120.0, 3: 120.0}
+    drive(j, {1: const(0.5), 2: const(0.49), 3: const(0.8)}, {c: const(v) for c, v in sp.items()}, 5.0)
+    assert j._slow_until
+    j.step(5.2, 2, True, {c: Sample(p, 1, 0, 5.2, 0.0) for c, p in {1: 0.5, 2: 0.49, 3: 0.8}.items()}, sp, set())
+    assert not j._slow_until and j._limp.get(1) == 5.2, "the 2 s start over under the new flag"
