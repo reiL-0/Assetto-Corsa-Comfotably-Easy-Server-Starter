@@ -7,7 +7,8 @@ How a pass is read:
   * two cars within CLOSE of a lap are compared; one is AHEAD of the other when it is more than MARGIN of a lap in front (side by side is neither). A pass is the order turning round and STAYING turned
     for HOLD_S (a car that goes by for a moment, a lag spike, two cars side by side that swap in the packets: no case).
   * the order the pair had is only trusted while both cars keep their continuity (same `epoch` and `generation`: a teleport, a reconnection or a new driver in the slot forgets it).
-  * not a case: the passed car is slow or stopped (under SLOW_KMH: it is an obstacle, passing it is right), either car is in the pit lane, or a car that left.
+  * not a case: the passed car is slow or stopped (under SLOW_KMH: it is an obstacle, passing it is right) or was limping in the last SLOW_MEM_S (it spun and is getting going again), either car is in the pit lane, or a car that left.
+  * not a case: a car retaking its place from one that was told to give it back, once, even if that debt was dropped in the meantime (owner, 2026-12-16).
   * the passer then owes the place for `window_s` seconds. It gave it back when it is behind the car it passed by more than MARGIN for BACK_HOLD s; a passed car that stops, pits or leaves releases it. Once the
     time is out with creditors left, `due`: the penalty, once per car and flag.
 The numbers are first guesses to calibrate with real races (the progress is a spline, a few metres wide: MARGIN is about 16 m on a 4 km track).
@@ -26,6 +27,8 @@ HOLD_S = 1.0          # s the new order has to last to be a pass
 BACK_HOLD = 2.0       # s behind the passed car that count as having given the place back
 SLOW_KMH = 40.0       # the passed car this slow is an obstacle: no case
 LIMP_FRAC, LIMP_S = 0.6, 2.0   # ... and so is one that has run under 60 % of the speed of the others (their median) for 2 s: a damaged car at 45-70 km/h is passed, never owed (2026-11-29, owner)
+LIMP_MAX_KMH = 70.0   # ... and never one faster than this: a speeder raises the median and would make a car at pace look slow
+SLOW_MEM_S = 10.0     # s a car that was limping may still be passed after it speeds up again
 FRESH_S = 1.5
 WINDOW_S = 30.0       # s to give the place back
 LOG_MAX = 100
@@ -40,10 +43,12 @@ class PassJudge:
         self._punished: set[tuple[int, int, int]] = set()   # (flag id, car, generation)
         self._flag = 0
         self._limp: dict[int, float] = {}                # car -> since when it has run far under the others' speed (fresh samples only)
+        self._slow_until: dict[int, float] = {}          # car -> until when passing it is still the pass of a slow car
+        self._reclaim: dict[tuple[int, int], tuple[int, int]] = {}   # (owner of the place, who took it) -> their generations: the owner may retake it once
         self.log: deque[dict] = deque(maxlen=LOG_MAX)
 
     def reset(self) -> None:
-        self._rel.clear(); self._owe.clear(); self._punished.clear(); self.log.clear(); self._flag = 0; self._limp.clear()
+        self._rel.clear(); self._owe.clear(); self._punished.clear(); self.log.clear(); self._flag = 0; self._limp.clear(); self._slow_until.clear(); self._reclaim.clear()
 
     def open(self) -> list[dict]:
         """The places owed now: [{id, car, creditors, left_s?}] for the director's view."""
@@ -53,9 +58,9 @@ class PassJudge:
         """-> events: ("open", passer, [passed...], seconds), ("cleared", passer), ("due", passer, generation)."""
         if flag_id != self._flag:
             self._flag = flag_id
-            self._rel.clear(); self._owe.clear(); self._punished.clear()
+            self._rel.clear(); self._owe.clear(); self._punished.clear(); self._limp.clear(); self._slow_until.clear(); self._reclaim.clear()
         if not active:
-            self._rel.clear(); self._owe.clear(); self._limp.clear()
+            self._rel.clear(); self._owe.clear(); self._limp.clear(); self._slow_until.clear(); self._reclaim.clear()
             return []
         out: list[tuple] = []
         ok = {c: s for c, s in samples.items() if c not in in_pit and now - s.stamp <= FRESH_S}
@@ -63,8 +68,9 @@ class PassJudge:
             others = sorted(v for k, v in speeds.items() if k != c and k in ok)
             ref = others[len(others) // 2] if others else None
             v = speeds.get(c)
-            if v is not None and ref and v < LIMP_FRAC * ref:
-                self._limp.setdefault(c, now)
+            if v is not None and ref and v < min(LIMP_MAX_KMH, LIMP_FRAC * ref):
+                if now - self._limp.setdefault(c, now) >= LIMP_S:
+                    self._slow_until[c] = now + SLOW_MEM_S
             else:
                 self._limp.pop(c, None)
         for c in [c for c in self._limp if c not in ok]:
@@ -97,8 +103,12 @@ class PassJudge:
                     continue
                 r[0], r[2], r[3] = sign, 0, 0.0
                 passer, passed = (a, b) if sign > 0 else (b, a)
-                if obstacle(passed):
-                    continue   # (an obstacle -- stopped, or a damaged car crawling -- it was right to pass it)
+                gens = (ok[passer].generation, ok[passed].generation)
+                if self._reclaim.get((passer, passed)) == gens:
+                    del self._reclaim[(passer, passed)]
+                    continue   # (the passed car had taken this place and was told to give it back)
+                if obstacle(passed) or now < self._slow_until.get(passed, now):
+                    continue   # (an obstacle -- stopped, or a car crawling, or one just getting going again -- it was right to pass it)
                 if passer in self._owe.get(passed, {}).get("creditors", {}):
                     continue   # (the place is being given back: the creditor going by again is no new pass)
                 o = self._owe.get(passer)
@@ -109,6 +119,8 @@ class PassJudge:
                     new = passed not in o["creditors"]
                 o["creditors"][passed] = None
                 o["gens"][passed] = ok[passed].generation
+                o.setdefault("evidence", {})[passed] = {"passer_kmh": round(speeds.get(passer, 0)), "passed_kmh": round(speeds.get(passed, 0))}
+                self._reclaim[(passed, passer)] = gens[::-1]
                 if new:
                     out.append(("open", passer, sorted(o["creditors"]), int(self.window_s)))
         for passer in list(self._owe):   # the obligations
@@ -126,6 +138,7 @@ class PassJudge:
                     o["creditors"][cred] = since if since is not None else now
                     if now - o["creditors"][cred] >= BACK_HOLD:
                         del o["creditors"][cred]
+                        self._reclaim.pop((cred, passer), None)   # (given back: nothing left to retake)
                 else:
                     o["creditors"][cred] = None
             if not o["creditors"]:
@@ -136,6 +149,7 @@ class PassJudge:
                 del self._owe[passer]
                 if key not in self._punished:
                     self._punished.add(key)
-                    self.log.append({"t": now, "flag": flag_id, "car": passer, "creditors": sorted(o["creditors"])})
+                    self.log.append({"t": now, "flag": flag_id, "car": passer, "creditors": sorted(o["creditors"]),
+                                     "evidence": {c: o["evidence"][c] for c in o["creditors"]}})
                     out.append(("due", passer, ok[passer].generation))
         return out
