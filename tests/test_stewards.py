@@ -278,3 +278,33 @@ def test_board_contact_with_a_car_shows_the_closing_speed_or_none():
     import inspect
     src = inspect.getsource(Board._contact)
     assert "rel_kmh" in src   # the live feed must not print the event's own speed for a car contact
+
+
+def test_incidents_current_only_lists_the_running_session(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from sqlmodel import Session, text
+
+    from app import supervisor
+    from app.db import engine as db
+    sid = api.post(f"{V}/servers", json={"name": "st-current"}).json()["id"]
+    api.put(f"{V}/servers/{sid}/stewards", json={"mode": "shadow"})
+    c = acsp.ACSPClient(sid)
+    c.cars = {0: {"driver_guid": A, "driver_name": "A"}, 1: {"driver_guid": B, "driver_name": "B"}}
+    c._apply(_hit(0, 1))
+    assert len(_incidents(f"{V}/servers/{sid}/incidents").json()) == 1
+    url = f"{V}/servers/{sid}/incidents?current=1"
+    assert api.get(url).json() == []   # not running: nothing is «current»
+    monkeypatch.setattr(supervisor, "get", lambda i: SimpleNamespace(running=True, acsp=c))
+    c.board.session = {"elapsed_ms": 0}
+    c.board.session_at = time.time()
+    assert len(api.get(url).json()) == 1   # the session began just now
+    with Session(db) as s:   # the contact was 100 s ago: before a session that began 10 s ago
+        s.exec(text("UPDATE incidents SET ts = ts - 100 WHERE server_id = :i").bindparams(i=sid))
+        s.commit()
+    c.board.session_at = time.time() - 10
+    assert api.get(url).json() == []
+    assert len(api.get(f"{V}/servers/{sid}/incidents").json()) == 1   # the history keeps it
+    c._apply(_hit(1))
+    assert len(api.get(url).json()) == 1   # and a new one in this session shows

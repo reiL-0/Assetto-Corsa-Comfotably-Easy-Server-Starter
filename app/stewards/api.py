@@ -39,10 +39,17 @@ class StewardsIn(BaseModel):
 
 
 @router.get("/incidents", response_model=list[Incident])
-def list_incidents(server_id: int, sess: SessionDep, kind: str | None = None, limit: int = 100) -> list[Incident]:
+def list_incidents(server_id: int, sess: SessionDep, kind: str | None = None, limit: int = 100, current: bool = False) -> list[Incident]:
+    """`current`: only what happened since the session that is running began (a restart or a new session starts again, nothing before it); a stopped server has none."""
     q = select(Incident).where(Incident.server_id == server_id).order_by(Incident.ts.desc()).limit(min(limit, 500))
     if kind:
         q = q.where(Incident.kind == kind)
+    if current:
+        inst = supervisor.get(server_id)
+        if not inst or not inst.running or not inst.acsp:
+            return []
+        now = time.time()
+        q = q.where(Incident.ts >= now - inst.acsp.board.elapsed_ms(now) / 1000 - 3)   # (3 s: the clock of the session and the stamp of an incident are read apart)
     return list(sess.exec(q).all())
 
 
