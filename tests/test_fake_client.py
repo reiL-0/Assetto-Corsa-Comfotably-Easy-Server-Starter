@@ -3,11 +3,13 @@ and decide when the sessions change and the grid of the race is built (qualifyin
 
 What the real client does with it was read in the decompiled acs.exe (ACClient::onNewSession / getCurrentSessionIndex / convertRemoteSession):
 the fake driver mirrors those rules, so these tests assert what a player would see. They do NOT cover the CSP hub (Lua, needs the game).
-Uses the ports of the simulator cfg (19600 game, 19601/19602 plugin), shifted per parallel worker (GAME...): do not run two plain runs at once."""
+Uses the ports of the simulator cfg (19600 game, 19601/19602 plugin), shifted per parallel worker and past anything that already holds them (GAME...)."""
+import ctypes
 import importlib.util
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -23,7 +25,45 @@ from app.live import acsp
 SIM = Path(os.environ.get("ACM_TEST_ACSERVER_SIM", Path.home() / "Documents/acserver-re/sim"))
 # Each parallel worker (pytest -n, PYTEST_XDIST_WORKER=gwN) runs its copy of the simulator on ports of its own; a plain run keeps the cfg's (19600 game, 19601/19602 plugin, 18081 http).
 _OFF = 10 * (int(os.environ["PYTEST_XDIST_WORKER"][2:]) + 1) if os.environ.get("PYTEST_XDIST_WORKER", "").startswith("gw") else 0
+
+
+
+def _free(off: int) -> bool:
+    for kind, port in [(socket.SOCK_STREAM, 19600), (socket.SOCK_DGRAM, 19600), (socket.SOCK_DGRAM, 19601), (socket.SOCK_DGRAM, 19602), (socket.SOCK_STREAM, 18081)]:
+        with socket.socket(socket.AF_INET, kind) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, int(kind == socket.SOCK_STREAM))   # (TCP: a port in TIME_WAIT is free for acServer)
+            try:
+                s.bind(("", port + off))
+            except OSError:
+                return False
+    return True
+
+
+# a port block nobody holds: a leftover acServer or another session's test run moves this one aside instead of failing it (steps of 400: clear of the other workers' blocks)
+_OFF = next((o for o in range(_OFF, _OFF + 4000, 400) if _free(o)), _OFF)
 GAME, PLUGIN_SRV, PLUGIN_ME, HTTP = 19600 + _OFF, 19601 + _OFF, 19602 + _OFF, 18081 + _OFF
+
+_prctl = ctypes.CDLL(None).prctl
+
+
+def spawn_acserver(cwd: Path, **kw) -> subprocess.Popen:
+    """The simulator's acServer, killed by the kernel if this pytest dies (PR_SET_PDEATHSIG): a `finally` does not run in a run that is killed, and the server stayed behind holding the ports."""
+    return subprocess.Popen(["./acServer"], cwd=cwd, preexec_fn=lambda: _prctl(1, signal.SIGKILL), **kw)
+
+
+def sim_copy(tmp: Path) -> Path:
+    """A copy of the simulator on this process's ports."""
+    d = tmp / "sim"
+    shutil.copytree(SIM, d, ignore=shutil.ignore_patterns("logs", "results", "*.log"))
+    (d / "logs").mkdir(exist_ok=True)
+    (d / "results").mkdir(exist_ok=True)
+    cfg = d / "cfg" / "server_cfg.ini"
+    t = cfg.read_text()
+    for pat, new in [(r"(?m)^(UDP_PORT|TCP_PORT)=\d+", rf"\g<1>={GAME}"), (r"(?m)^HTTP_PORT=\d+", f"HTTP_PORT={HTTP}"),
+                     (r"(?m)^UDP_PLUGIN_LOCAL_PORT=\d+", f"UDP_PLUGIN_LOCAL_PORT={PLUGIN_SRV}"), (r"(?m)^UDP_PLUGIN_ADDRESS=.*", f"UDP_PLUGIN_ADDRESS=127.0.0.1:{PLUGIN_ME}")]:
+        t = re.sub(pat, new, t)
+    cfg.write_text(t)
+    return d
 
 _spec = importlib.util.spec_from_file_location("fake_client", Path(__file__).resolve().parent.parent / "ops" / "fake_client.py")
 fc = importlib.util.module_from_spec(_spec)
@@ -51,17 +91,12 @@ class Rig:
         try:
             if plugin:   # the manager's own ACSPClient takes that port when it is in the test
                 self.plugin.bind(("127.0.0.1", PLUGIN_ME))
-            self.dir = tmp / "sim"
-            shutil.copytree(SIM, self.dir, ignore=shutil.ignore_patterns("logs", "results", "*.log"))
-            (self.dir / "logs").mkdir(exist_ok=True)
-            (self.dir / "results").mkdir(exist_ok=True)
+            self.dir = sim_copy(tmp)
             entry = (self.dir / "cfg" / "entry_list.ini")
             it = iter(guids or GUIDS)
             entry.write_text(re.sub(r"GUID=.*\n", lambda m: f"GUID={next(it)}\n", entry.read_text()))
             cfg = self.dir / "cfg" / "server_cfg.ini"      # short sessions and waits: a timed session ends by itself in a minute
             cfg.write_text(re.sub(r"(?m)^(TIME=)\d+", r"\g<1>1", re.sub(r"(?m)^WAIT_TIME=\d+", "WAIT_TIME=5", re.sub(r"(?m)^RESULT_SCREEN_TIME=\d+", "RESULT_SCREEN_TIME=3", cfg.read_text()))))
-            cfg.write_text(re.sub(r"(?m)^(UDP_PORT|TCP_PORT)=\d+", rf"\g<1>={GAME}", re.sub(r"(?m)^HTTP_PORT=\d+", f"HTTP_PORT={HTTP}", re.sub(r"(?m)^UDP_PLUGIN_LOCAL_PORT=\d+", f"UDP_PLUGIN_LOCAL_PORT={PLUGIN_SRV}",
-                           re.sub(r"(?m)^UDP_PLUGIN_ADDRESS=.*", f"UDP_PLUGIN_ADDRESS=127.0.0.1:{PLUGIN_ME}", cfg.read_text())))))   # (this worker's ports)
             self.restart()
         except BaseException:
             self.close()
@@ -69,7 +104,7 @@ class Rig:
 
     def restart(self):
             """(Re)starts the server with the cfg as it is now."""
-            self.srv = subprocess.Popen(["./acServer"], cwd=self.dir, stdout=self.log, stderr=subprocess.STDOUT)   # our child: /proc/pid/mem and ptrace work
+            self.srv = spawn_acserver(self.dir, stdout=self.log, stderr=subprocess.STDOUT)   # our child: /proc/pid/mem and ptrace work
             end = time.time() + 15
             while True:
                 assert self.srv.poll() is None, "the simulator's acServer died at start (see srv.log)"
