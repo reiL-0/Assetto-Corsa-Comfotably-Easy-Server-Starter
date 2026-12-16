@@ -882,3 +882,24 @@ def test_deploying_the_pace_car_ends_a_vsc_or_fcy(flag):
     assert isinstance(rc.pace_deploy(field=field), list)
     assert rc.flag == "yellow" and rc.pace_kmh is None and rc.vsc_start == 0.0, "the VSC / FCY is over: nobody is judged on its pace or delta"
     assert rc.pace_car_state()["mode"] == "lead"
+
+
+def test_pit_stops_count_once_per_visit_where_the_car_stood_still_and_keep_the_last_compound():
+    from app.live import racecontrol as rcm
+    rc = RaceControl({})
+    rc.report_pit(3, True, 1000.0, kmh=80, stop={"cto": 2})
+    rc.report_pit(3, False, 1004.0, stop={"cname": "M"})   # a drive-through at speed: not a stop
+    assert rc.pit_stops.get(3, 0) == 0 and rc.tyre_now[3] == "M"
+    rc.report_pit(3, True, 1100.0, kmh=80)
+    rc.report_pit(3, True, 1103.0, kmh=0)                  # stood still
+    rc.report_pit(3, False, 1120.0, stop={"cfrom": 2, "cto": 4})
+    rc.report_pit(3, False, 1121.0)                        # a second «out» for the same visit counts nothing
+    assert rc.pit_stops[3] == 1 and rc.tyre_now[3] == "4"   # (no name: the index)
+    rc.report_pit(5, True, 2000.0, kmh=60)                 # car 5 is in the pit lane now
+    lb = {"ConnectedDrivers": [{"CarInfo": {"CarID": 3}}, {"CarInfo": {"CarID": 5}}], "DisconnectedDrivers": []}
+    rcm._states[9] = rc
+    try:
+        out = rcm.annotate_pits(9, rc.session_ref, lb)["ConnectedDrivers"]
+    finally:
+        rcm._states.pop(9, None)
+    assert (out[0]["PitStops"], out[0]["TyreCompound"]) == (1, "4") and "PitStops" not in out[1] and "InPitLane" not in out[0] and out[1]["InPitLane"] is True

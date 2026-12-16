@@ -41,11 +41,26 @@ class WeatherDirector:
         self.t0 = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=minutes)
         self.track, self.layout, self.tz = str(srv.get("TRACK") or ""), str(srv.get("CONFIG_TRACK") or ""), data.get("timezone")
         self.clock0, self.last = time.monotonic(), ""
+        self.off: float | None = None   # the track's offset from UTC, known once run() has read it
+        self.wake = asyncio.Event()     # set_time wakes the loop: a change made live shows at once, not at the next 30 s step
         self.signal: float | None = None   # how wet the track is now, 0..1 (the larger of rain and wetness of the last step); None until the plan has played: the DRS rules read it (app/live/drs.py)
         self.task = asyncio.get_running_loop().create_task(self.run())   # needs the event loop: build it from async code (see servers._restart_weather)
 
     def stop(self) -> None:
         self.task.cancel()
+
+    def set_time(self, hhmm: str) -> None:
+        """Set the simulated time of day to `hhmm` (the track's local time) from now on, without touching the plan: the clients get the new clock at once and it keeps running at TIME_OF_DAY_MULT.
+        Not saved: the next start of the server goes back to its start time."""
+        h, m = (int(x) for x in hhmm.split(":"))
+        base = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=h * 60 + m)
+        self.t0 = base - timedelta(seconds=self.off or 0)   # (before run() read the offset it subtracts it itself)
+        self.clock0, self.sent_key = time.monotonic(), None
+        self.wake.set()
+
+    def clock_hhmm(self) -> str:
+        """The time of day the clients see now, at the track (HH:MM)."""
+        return datetime.fromtimestamp(self._unix() + (self.off or 0), UTC).strftime("%H:%M")
 
     def _unix(self) -> int:
         return int(self.t0.timestamp() + (time.monotonic() - self.clock0) * self.mult)
@@ -53,10 +68,15 @@ class WeatherDirector:
     async def run(self) -> None:
         from app import content   # lazy: content pulls in the whole upload stack
         off = await asyncio.to_thread(tracktime.offset_seconds, content._tracks_dir(), self.track, self.layout, self.tz)
+        self.off = off
         self.t0 -= timedelta(seconds=off)   # the clients read the timestamp in the track's local time: send the wanted time minus that offset
         delay = min(2.0, self.period)   # first pass soon so a change made in Control AC shows at once
         while self.inst.running:
-            await asyncio.sleep(delay)
+            try:
+                await asyncio.wait_for(self.wake.wait(), delay)
+            except TimeoutError:
+                pass
+            self.wake.clear()
             delay = self.period
             client = self.inst.acsp
             if not client or not self.inst.running:

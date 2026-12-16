@@ -146,3 +146,42 @@ def test_visual_driving_keeps_the_rain_but_not_the_grip_loss_or_the_water():
     sid = api.post(f"{V}/servers", json={"name": "Wx visual"}).json()["id"]
     assert api.put(f"{V}/servers/{sid}/weather_plan", json={"entries": [{"type": 7}], "driving": "visual"}).json()["weather_plan"]["driving"] == "visual"
     assert api.put(f"{V}/servers/{sid}/weather_plan", json={"entries": [{"type": 7}], "driving": "x"}).status_code == 422
+
+
+def test_live_time_moves_the_clock_at_once_and_keeps_the_track_offset(monkeypatch):
+    sent = []
+
+    class Inst:
+        running = True
+        server_id = 1
+        acsp = type("C", (), {"send": staticmethod(sent.append), "on_client_loaded": None, "board": _board(3, 0)})()
+    plan = {"mode": "entries", "update_s": 60, "entries": [{"type": 15, "sessions": ["race"]}]}
+
+    async def scenario():
+        d = cspweather.WeatherDirector(Inst, plan, {"SERVER": {"SUN_ANGLE": 0, "TIME_OF_DAY_MULT": 1}})
+        await asyncio.sleep(0.1)
+        d.off = 3600.0   # (a track one hour off UTC)
+        n = len(sent)
+        d.set_time("07:30")
+        await asyncio.sleep(0.1)   # the loop was waiting 60 s: only the wake-up makes it speak now
+        got = len(sent) - n
+        unix = d._unix()
+        assert d.clock_hhmm() == "07:30"
+        Inst.running = False
+        d.wake.set()
+        await asyncio.sleep(0.05)
+        d.stop()
+        return got, unix
+    got, unix = asyncio.run(scenario())
+    assert got == 1
+    from datetime import UTC, datetime
+    shown = datetime.fromtimestamp(unix + 3600, UTC)   # (what the clients read in the track's local time)
+    assert (shown.hour, shown.minute) == (7, 30)
+
+
+def test_live_time_endpoint_validates_and_needs_a_running_plan():
+    sid = api.post(f"{V}/servers", json={"name": "Wx live time"}).json()["id"]
+    assert api.post(f"{V}/servers/{sid}/live_time", json={"time": "25:00"}).status_code == 422
+    assert api.post(f"{V}/servers/{sid}/live_time", json={"time": "7:30"}).status_code == 422
+    assert api.post(f"{V}/servers/{sid}/live_time", json={"time": "07:30"}).status_code == 409   # not running: no clock to move
+    assert api.post(f"{V}/servers/9999/live_time", json={"time": "07:30"}).status_code == 404

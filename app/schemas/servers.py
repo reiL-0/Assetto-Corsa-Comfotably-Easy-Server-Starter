@@ -486,6 +486,10 @@ class CspWeatherIn(BaseModel):
     water: float = Field(default=0, ge=0, le=1)
 
 
+class LiveTimeIn(BaseModel):
+    time: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")   # the hour of the day to show now, in the track's local time
+
+
 class CspExtraIn(BaseModel):
     text: str = Field(default="", max_length=6000)  # INI; "" removes it
 
