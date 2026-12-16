@@ -71,6 +71,7 @@ def test_race_positions_by_laps_then_time():
 
 class _Inst:
     running = True
+    director = None   # (a real Instance always has the attribute)
 
     def __init__(self, client):
         self.acsp = client
