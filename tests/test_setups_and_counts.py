@@ -180,9 +180,13 @@ def test_which_counts_were_typed_is_kept_and_the_plan_cap_is_told():
     assert out["max_slots"] == settings.max_slots
     r = api.post(f"{V}/servers/{sid}/apply", json={**COUNTS, "car_counts_fixed": None})
     assert r.status_code == 200 and api.get(f"{V}/servers/{sid}").json()["session"]["car_counts_fixed"] is None   # an older panel sends none
+    assert api.delete(f"{V}/servers/{sid}").status_code == 204   # (the range of port blocks is shared: see below)
 
 
-@pytest.mark.parametrize("fixed", [{"bmw": 0}, {"bmw": -1}, {"bmw": True}, {"bmw": 51}, {"bmw": "2"}])
-def test_car_counts_fixed_is_validated(fixed):
+def test_car_counts_fixed_is_validated():
+    """One server for all the cases, deleted at the end: the tests share a range of 25 port blocks and a server per case ran it out for the tests that come later (`507 no free port block`)."""
     _install()
-    assert api.post(f"{V}/servers/{_server()}/apply", json={**COUNTS, "car_counts_fixed": fixed}).status_code == 422
+    sid = _server()
+    for fixed in ({"bmw": 0}, {"bmw": -1}, {"bmw": True}, {"bmw": 51}, {"bmw": "2"}):
+        assert api.post(f"{V}/servers/{sid}/apply", json={**COUNTS, "car_counts_fixed": fixed}).status_code == 422, fixed
+    assert api.delete(f"{V}/servers/{sid}").status_code == 204
