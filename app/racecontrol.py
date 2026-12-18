@@ -98,6 +98,7 @@ class PitIn(BaseModel):
     cfrom: int | None = Field(default=None, ge=0, le=50)   # tyre compound index before / after
     cto: int | None = Field(default=None, ge=0, le=50)
     cname: str | None = Field(default=None, pattern=r"^[A-Za-z0-9+-]{1,8}$")   # the short name of that compound («M», «SV»), for the live board; no name = the index
+    lane: int | None = Field(default=None, ge=1, le=3_600_000)   # ms between entering and leaving the pit lane, by the hub's clock (the live board's LastPitTimeMs)
     svc: bool = False   # (pit = true) the car is being serviced right now (CSP: refuelling / changing tyres / repairing): that time does not count for a stop and go
 
 
@@ -742,7 +743,7 @@ def report_pit(server_id: int, body: PitIn, sess: SessionDep) -> None:
     rc = state_of(server_id, True, inst.acsp.session)
     if rc:
         rc.shared_cars = inst.acsp.board.shared   # (before the stop is judged: it is written under the car or under the driver)
-        rc.report_pit(body.car_id, body.pit, kmh=speed_kmh(car), stop=body.model_dump(include={"tyres", "fuel", "cfrom", "cto", "cname"}, exclude_none=True), svc=body.svc)
+        rc.report_pit(body.car_id, body.pit, kmh=speed_kmh(car), stop=body.model_dump(include={"tyres", "fuel", "cfrom", "cto", "cname", "lane"}, exclude_none=True) | {"guid": str(car.get("driver_guid") or "")}, svc=body.svc)
         _settle_stopgos(sess, rc)
         if body.pit and rc.pace_car_in and body.car_id == rc.pace_car:
             auto_green(server_id, rc, body.car_id)   # (alone on the track the pace car IS the restart: its arrival in the pits brings the green)
