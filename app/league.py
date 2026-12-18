@@ -255,7 +255,8 @@ def roster_entries(
     kin: dict[str, list[str]] = {}   # family id or variant folder -> the family id and all its folders
     for fid, f in carfamilies.load().items():
         group = [fid, *f["variants"].values()]
-        kin.update({car: group for car in group})
+        for car in group:
+            kin.setdefault(car, []).extend(group)   # (a folder in two families keeps both, the first one first)
     entries = []
     for m in ok:   # the driver's own setup, else the league's rule for the car, else the event's
         own = next((car for car in (m.car, *kin.get(m.car, ())) if car in cars), None)   # (the member's car, or the one of the same family this event runs)
