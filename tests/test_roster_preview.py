@@ -314,6 +314,7 @@ def test_a_member_keeps_his_car_family_whatever_variant_the_event_runs(monkeypat
     cid = api.post(f"{V}/championships", json={"name": "Liga Familias"}).json()["id"]
     for guid, name, car in (("76561198111003001", "Variant", "cam_ss"), ("76561198111003002", "Family", "cam"), ("76561198111003003", "Other", "bmw")):
         assert api.post(f"{V}/championships/{cid}/members", json={"guid": guid, "name": name, "car": car, "skin": "s1"}).status_code == 200
+    assert [m["car"] for m in api.get(f"{V}/championships/{cid}/members").json()] == ["cam", "bmw", "cam"], "a variant folder is saved as its family"
     for cars, want in ((["pace", "cam_rc"], "cam_rc"), (["pace", "cam"], "cam"), (["pace", "cam_ss"], "cam_ss")):
         r = api.post(f"{V}/championships/{cid}/preview-entries", json={"name": "r", "track": "spa", "cars": cars})
         got = {e["driver_name"]: (e["model"], e["skin"]) for e in r.json()["entries"]}
