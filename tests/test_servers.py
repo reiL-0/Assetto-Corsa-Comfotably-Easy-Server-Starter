@@ -112,8 +112,7 @@ def test_names_and_config_text_that_could_break_a_path_or_an_ini_are_refused():
         ServerIn(name="ok", config={"SERVER": {"NAME": "'x"}})
     with pytest.raises(ValidationError):
         ServerIn(name="ok", config={"SERVER": {"PASSWORD": "a\nADMIN_PASSWORD=1"}})
-    with pytest.raises(ValidationError):
-        EntryIn(model="m", driver_name="ev'il")
+    assert EntryIn(model="m", driver_name="ev'il").driver_name == "ev\u2019il"   # (a person's name is cleaned, not refused)
     for bad in ("Copa:1", "Carrera.", "NUL", "aux.cup", "Аdmin", "x\u202eevil", "a\u2028b", "ab" * 41):   # a colon, a trailing dot, device names, Cyrillic, bidi/line separators, too long
         with pytest.raises(ValidationError):
             ServerIn(name=bad)

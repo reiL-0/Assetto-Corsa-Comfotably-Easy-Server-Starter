@@ -52,6 +52,23 @@ def _label_field(v: str, info: ValidationInfo) -> str:
     return _label(v)
 
 
+_PERSON_SWAP = str.maketrans({"'": "\u2019", '"': "\u201d", "\\": "-", ":": "-"})
+
+
+def _person(v: str) -> str:
+    """A driver's or a team's name as it comes, made safe instead of refused (one odd name must not stop a whole session): quotes become typographic ones, «\\» and «:» a dash, line breaks a space,
+    and whatever `_label` would not take is left out. Nothing left that opens an INI line, a path or HTML. May come out empty."""
+    v = unicodedata.normalize("NFC", v).translate(_PERSON_SWAP)
+    v = "".join(" " if ch.isspace() or ord(ch) < 32 else ch if (ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS or ch in "\u2019\u201d" or _emoji(ch) else "" for ch in v)
+    v = " ".join(v.split())
+    while ".." in v:
+        v = v.replace("..", ".")
+    while v and not (v[0].isalnum() or _emoji(v[0])):
+        v = v[1:]
+    v = v[:60].rstrip(". ")
+    return "" if v.split(".", 1)[0].upper() in WIN_RESERVED else v
+
+
 def _segment(v: str) -> str:
     """A track, a layout or a car as the folder it is in: the game's folder names, never a path."""
     if v and (not SEGMENT.fullmatch(v) or ".." in v):
@@ -105,11 +122,13 @@ class ServerIn(BaseModel):
                         raise ValueError(f"{key} must be a plain number (no text, true/false, nan, infinity) and not negative")
                     return x
                 weather_limits(num("BASE_TEMPERATURE_AMBIENT"), num("BASE_TEMPERATURE_ROAD"), num("VARIATION_AMBIENT"), num("VARIATION_ROAD"), num("WIND_BASE_SPEED_MIN"), num("WIND_BASE_SPEED_MAX"))
-            for k, v in kv.items():
+            for k, v in list(kv.items()):
+                if k.upper() in ("DRIVERNAME", "TEAM") and isinstance(v, str):
+                    v = kv[k] = _person(v)
                 if not KEY.fullmatch(k):
                     raise ValueError("a key is letters, digits and «_» only (no «=», «;», «#», brackets)")
                 _no_control(v)
-                if k.upper() in ("NAME", "DRIVERNAME", "TEAM") and isinstance(v, str):
+                if k.upper() == "NAME" and isinstance(v, str):
                     _label(v)
                 elif sec.upper() == "SERVER" and k.upper() in ("CONFIG_TRACK",) and isinstance(v, str):
                     _segment(v)
@@ -230,7 +249,7 @@ class EntryIn(BaseModel):
 
     _setup = field_validator("fixed_setup")(_setup_name)
     _skin = field_validator("skin")(_folder_name)
-    _driver = field_validator("driver_name", "team")(_label_field)
+    _driver = field_validator("driver_name", "team", mode="before")(lambda v: _person(v) if isinstance(v, str) else v)
     _model = field_validator("model")(_segment)
 
 
