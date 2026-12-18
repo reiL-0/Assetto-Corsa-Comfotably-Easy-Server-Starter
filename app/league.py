@@ -30,7 +30,7 @@ from typing import Literal, NamedTuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, func, select
 
-from app import content, discord, endurance, metrics
+from app import carfamilies, content, discord, endurance, metrics
 from app.db import SessionDep
 from app.config import settings
 from app.auth import CurrentUser
@@ -252,11 +252,16 @@ def roster_entries(
         return RosterPlan([], excluded, "a league event needs cars", 422)
     ok.sort(key=lambda m: (m.non_racing and m.in_pits, not m.non_racing))   # (the entry list is the grid when there is no qualifying: the pace car goes in front, the casters at the back (they sit in the pits, no gap at the front), not wherever their name falls; stable, so the rest keep their order)
     event_setups = car_setups or {}
+    kin: dict[str, list[str]] = {}   # family id or variant folder -> the family id and all its folders
+    for fid, f in carfamilies.load().items():
+        group = [fid, *f["variants"].values()]
+        kin.update({car: group for car in group})
     entries = []
     for m in ok:   # the driver's own setup, else the league's rule for the car, else the event's
-        model = m.car if m.car in cars else cars[0]
-        setup = m.fixed_setup or (c.car_setups or {}).get(model) or event_setups.get(model, "")
-        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if model == m.car else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
+        own = next((car for car in (m.car, *kin.get(m.car, ())) if car in cars), None)   # (the member's car, or the one of the same family this event runs)
+        model = own or cars[0]
+        setup = m.fixed_setup or next((s[car] for s in (c.car_setups or {}, event_setups) for car in (model, *kin.get(model, ())) if s.get(car)), "")
+        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if own else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
     entries = endurance.share_cars(entries, team_cars and not endurance_off, 0 if endurance_off else spectator_slots)
     if len(entries) > 50:
         return RosterPlan([], excluded, f"league {c.name!r}: {len(entries)} slots; a server takes 50", 409)
