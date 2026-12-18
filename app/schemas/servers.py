@@ -21,7 +21,7 @@ SETUP_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")   # a file name under the ser
 MAX_SLOTS = 50
 
 
-LABEL_SYMBOLS = frozenset(" -_.,()#+&!")   # what a NAME may hold besides letters and digits: no quotes, slashes, backslashes, «:» (illegal in a Windows path), <>|?*%;$ or backticks
+LABEL_SYMBOLS = frozenset(" -_.,()#+&!|")   # what a NAME may hold besides letters and digits: no quotes, slashes, backslashes, «:» (illegal in a Windows path), <>?*%;$ or backticks («|» is let in: leagues write it in names, owner 2026-12-17)
 WIN_RESERVED = frozenset(("CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))))   # device names Windows will not take as a file or folder, with any extension
 KEY = re.compile(r"^[A-Za-z0-9_]{1,64}$")   # a section or key of the INI files
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")   # one folder name (a track, its layout, a car): no slash, no «..», no spaces
@@ -34,7 +34,7 @@ def _label(v: str) -> str:
     v = unicodedata.normalize("NFC", v).strip()   # (spaces at the ends are trimmed, not refused: a pasted name)
     if v and (len(v) > 80 or not v[0].isalnum() or v.endswith(".") or ".." in v or v.split(".", 1)[0].upper() in WIN_RESERVED
               or any(not ((ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS) for ch in v)):
-        raise ValueError("a name has Latin letters, digits and ' -_.,()#+&!' only (no quotes, slashes or colons), starts with a letter or a digit, does not end in a dot")
+        raise ValueError("a name has Latin letters, digits and ' -_.,()#+&!|' only (no quotes, slashes or colons), starts with a letter or a digit, does not end in a dot")
     return v
 
 
