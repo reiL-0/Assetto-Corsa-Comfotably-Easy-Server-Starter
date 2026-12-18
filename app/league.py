@@ -266,7 +266,7 @@ def roster_entries(
 def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> SessionIn:
     """The event's session as it must be loaded at `at` (unix s): for a league event, the roster's eligible drivers as a locked
     entry list; for any other event, the saved session untouched. 409 when nobody is eligible or the roster does not fit."""
-    s = SessionIn(**{k: v for k, v in ev.data.items() if k not in ("cuts_rule", "drs_rule", "hot_league_id", "hot_practice")})   # (an event has its own league)
+    s = SessionIn.model_validate({k: v for k, v in ev.data.items() if k not in ("cuts_rule", "drs_rule", "hot_league_id", "hot_practice")}, context={"stored": True})   # (an event has its own league)
     from app.rulebook import CutRule, DrsRule
     c = sess.get(Championship, ev.league_id) if ev.league_id else None
     if not c:

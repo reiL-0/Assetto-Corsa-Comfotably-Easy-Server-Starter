@@ -224,3 +224,17 @@ def test_default_preset_is_unique_and_entries_are_validated():
     assert api.post(f"{V}/events", json={"title": "x", "session": twice}).status_code == 422
     locked_empty = {**SESSION, "locked": True, "entries": [entry("evbmw", "")]}
     assert api.post(f"{V}/events", json={"title": "x", "session": locked_empty}).status_code == 422
+
+
+def test_an_event_saved_under_older_name_rules_is_still_listed_and_new_input_is_still_checked():
+    eid = _make("Con nombre antiguo")
+    with Session(engine) as s:   # (as prod has them: saved before names were restricted)
+        e = s.get(Event, eid)
+        e.data = {**e.data, "name": "🏁 PRETEMPORADA | NASCAR — 🇲🇽 / REDUX"}
+        s.add(e)
+        s.commit()
+    r = api.get(f"{V}/events")
+    assert r.status_code == 200 and any(x["id"] == eid and x["session"]["name"].startswith("🏁") for x in r.json())
+    assert api.get(f"{V}/events/{eid}").status_code == 200
+    assert api.post(f"{V}/events", json={"title": "x", "notes": "", "session": {**SESSION, "name": "a:b"}}).status_code == 422
+    api.delete(f"{V}/events/{eid}")

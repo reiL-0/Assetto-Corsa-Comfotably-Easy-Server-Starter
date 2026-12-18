@@ -85,7 +85,7 @@ async def start(sess: Session, s: Server) -> bool:
     saved = s.session or {}
     if not saved.get("hot_league_id") or current(sess, s.id):
         return False
-    result = await apply(sess, s, SessionIn(**{**saved, "restart": True}))
+    result = await apply(sess, s, SessionIn.model_validate({**saved, "restart": True}, context={"stored": True}))
     if result.start_error:
         raise result.start_error
     return True
