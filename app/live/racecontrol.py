@@ -365,6 +365,7 @@ class RaceControl:
         self._still_for: dict[int, float] = {}     # car id -> the longest it stood still in this visit
         self.mpit_stops: dict[str, int] = {}       # who (`_mpit_key`) -> valid mandatory stops made
         self.pit_stops: dict[int, int] = {}        # car id -> pit visits it stood still in (the live board's «Paradas»; counted once, when the visit closes)
+        self.pit_last_ms: dict[int, tuple[str, int]] = {}   # car id -> (who was in it, how long its last visit with a stop took in the pit lane: ms, client evidence)
         self.tyre_now: dict[int, str] = {}         # car id -> the compound its hub last said (short name, else the index): the live board's «Neum.»
 
     def audit(self, kind, **fields):
@@ -1303,6 +1304,10 @@ class RaceControl:
                     self.stopgos[car_id]["acc"], self.stopgos[car_id]["last"] = 0.0, None
                 if car_id in self._visit_start:   # (a "no" also comes every few seconds under a caution from a car on the track: only the end of a real visit is a stop)
                     self._mpit_visit(car_id, car_id in self._visit_stopped, stop or {})
+                    if car_id in self._visit_stopped:   # (the manager saw it stand still; a hub that sends no time leaves none, not the previous stop's)
+                        self.pit_last_ms.pop(car_id, None)
+                        if (stop or {}).get("lane"):
+                            self.pit_last_ms[car_id] = (str(stop.get("guid") or ""), stop["lane"])
                 self._still_from.pop(car_id, None)
                 self._still_for.pop(car_id, None)
                 self._close_visit(car_id)
@@ -2008,7 +2013,7 @@ class RaceControl:
             self.red_near.discard(car)
             self.damage.pop(car, None)   # (the slot may be somebody else's now: the next driver does not inherit the damage of the last one, not for the orange disc nor for a wreck)
             self._pitspeed_at.pop(car, None); self._pitspeed_lap.pop(car, None); self._laps_of.pop(car, None)   # (the slot may be somebody else's now: his first pit-lane offence is not forgiven by the one before)
-            self._visit_start.pop(car, None); self._visit_stopped.discard(car)   # (nor does he inherit a pit-lane visit, or a stop in it)
+            self._visit_start.pop(car, None); self._visit_stopped.discard(car); self.pit_last_ms.pop(car, None)   # (nor does he inherit a pit-lane visit, a stop in it, or its time)
             self._hub_seen.pop(car, None)   # (nor a hub that went silent: the next driver of the slot is judged as a car whose hub was never heard, until it speaks)
             # nor a drive-through or a stop and go of the one who left: they are CAR-keyed (what the hubs read, what a pit pass serves), and the next driver of the slot must not see them or serve them for him.
             # What they owed stays in the due ledgers (keyed by driver): it is NOT marked served, so it is paid as time on the result, like any drive-through nobody served.
@@ -2753,13 +2758,15 @@ def annotate_pits(server_id: int, session: object, lb: dict) -> dict:
         rc = _states.get(server_id)
         if not rc or rc.session_ref is not session:
             return lb
-        stops, tyres, lane = dict(rc.pit_stops), dict(rc.tyre_now), set(rc._visit_start)
+        stops, tyres, lane, last = dict(rc.pit_stops), dict(rc.tyre_now), set(rc._visit_start), dict(rc.pit_last_ms)
     for e in lb.get("ConnectedDrivers", []) + lb.get("DisconnectedDrivers", []):
         cid = e["CarInfo"]["CarID"]
         if cid in stops:
             e["PitStops"] = stops[cid]
         if cid in tyres:
             e["TyreCompound"] = tyres[cid]
+        if cid in last and last[cid][0] == str(e["CarInfo"].get("DriverGUID") or ""):   # (the slot may be somebody else's now)
+            e["LastPitTimeMs"] = last[cid][1]
         if cid in lane:
             e["InPitLane"] = True   # (what the car's hub says: a car without it never has the key)
     return lb

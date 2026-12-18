@@ -903,3 +903,29 @@ def test_pit_stops_count_once_per_visit_where_the_car_stood_still_and_keep_the_l
     finally:
         rcm._states.pop(9, None)
     assert (out[0]["PitStops"], out[0]["TyreCompound"]) == (1, "4") and "PitStops" not in out[1] and "InPitLane" not in out[0] and out[1]["InPitLane"] is True
+
+
+def test_the_last_pit_time_is_the_hubs_lane_time_of_a_visit_that_stopped_and_an_old_hub_leaves_none():
+    from app.live import racecontrol as rcm
+    rc = RaceControl({})
+    rc.report_pit(3, True, 1000.0, kmh=0)
+    rc.report_pit(3, False, 1030.0, stop={"lane": 31400, "guid": "76561"})
+    rc.report_pit(5, True, 1000.0, kmh=80)
+    rc.report_pit(5, False, 1010.0, stop={"lane": 9000})   # a drive-through: not a stop
+    assert rc.pit_last_ms == {3: ("76561", 31400)}
+    lb = {"ConnectedDrivers": [{"CarInfo": {"CarID": 3, "DriverGUID": "76561"}}, {"CarInfo": {"CarID": 5}}], "DisconnectedDrivers": []}
+    rcm._states[9] = rc
+    try:
+        out = rcm.annotate_pits(9, rc.session_ref, lb)["ConnectedDrivers"]
+    finally:
+        rcm._states.pop(9, None)
+    assert out[0]["LastPitTimeMs"] == 31400 and "LastPitTimeMs" not in out[1]
+    lb = {"ConnectedDrivers": [{"CarInfo": {"CarID": 3, "DriverGUID": "otro"}}], "DisconnectedDrivers": []}
+    rcm._states[9] = rc
+    try:
+        assert "LastPitTimeMs" not in rcm.annotate_pits(9, rc.session_ref, lb)["ConnectedDrivers"][0]   # another driver in the same slot
+    finally:
+        rcm._states.pop(9, None)
+    rc.report_pit(3, True, 1100.0, kmh=0)
+    rc.report_pit(3, False, 1130.0)                        # an old hub says no time: the previous stop's is not shown as this one's
+    assert 3 not in rc.pit_last_ms
