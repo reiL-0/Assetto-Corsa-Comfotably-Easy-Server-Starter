@@ -236,5 +236,5 @@ def test_an_event_saved_under_older_name_rules_is_still_listed_and_new_input_is_
     r = api.get(f"{V}/events")
     assert r.status_code == 200 and any(x["id"] == eid and x["session"]["name"].startswith("🏁") for x in r.json())
     assert api.get(f"{V}/events/{eid}").status_code == 200
-    assert api.post(f"{V}/events", json={"title": "x", "notes": "", "session": {**SESSION, "name": "a/b"}}).status_code == 422
+    assert api.post(f"{V}/events", json={"title": "x", "notes": "", "session": {**SESSION, "name": "a:b"}}).status_code == 422
     api.delete(f"{V}/events/{eid}")

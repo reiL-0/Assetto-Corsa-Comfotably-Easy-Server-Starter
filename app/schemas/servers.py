@@ -21,10 +21,15 @@ SETUP_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")   # a file name under the ser
 MAX_SLOTS = 50
 
 
-LABEL_SYMBOLS = frozenset(" -_.,()#+&!|")   # what a NAME may hold besides letters and digits: no quotes, slashes, backslashes, «:» (illegal in a Windows path), <>?*%;$ or backticks («|» is let in: leagues write it in names, owner 2026-12-17)
+LABEL_SYMBOLS = frozenset(" -_.,()#+&!|/—–")   # what a NAME may hold besides letters and digits: no quotes, backslashes, «:», <>?*%;$ or backticks («|», «/», dashes and emojis are let in: leagues write them in names, owner 2026-12-17; no name is used as a file path)
 WIN_RESERVED = frozenset(("CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))))   # device names Windows will not take as a file or folder, with any extension
 KEY = re.compile(r"^[A-Za-z0-9_]{1,64}$")   # a section or key of the INI files
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")   # one folder name (a track, its layout, a car): no slash, no «..», no spaces
+
+
+def _emoji(ch: str) -> bool:
+    """A pictogram (flags included) or what glues one together (joiner, variant selector, skin tone). Never an ASCII symbol, a letter or a control."""
+    return ord(ch) > 0x2000 and (unicodedata.category(ch) == "So" or ch in "\u200d\ufe0f" or 0x1F3FB <= ord(ch) <= 0x1F3FF)
 
 
 def _label(v: str) -> str:
@@ -32,9 +37,9 @@ def _label(v: str) -> str:
     no Windows device name, 80 characters at most, NFC. An apostrophe at the start once broke the Windows path of a race; a quote or a newline could add INI keys. (Cyrillic or CJK letters are refused
     on purpose: acServer on Windows converts them to «?» and a look-alike letter can impersonate another name.)"""
     v = unicodedata.normalize("NFC", v).strip()   # (spaces at the ends are trimmed, not refused: a pasted name)
-    if v and (len(v) > 80 or not v[0].isalnum() or v.endswith(".") or ".." in v or v.split(".", 1)[0].upper() in WIN_RESERVED
-              or any(not ((ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS) for ch in v)):
-        raise ValueError("a name has Latin letters, digits and ' -_.,()#+&!|' only (no quotes, slashes or colons), starts with a letter or a digit, does not end in a dot")
+    if v and (len(v) > 80 or not (v[0].isalnum() or _emoji(v[0])) or v.endswith(".") or ".." in v or v.split(".", 1)[0].upper() in WIN_RESERVED
+              or any(not ((ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS or _emoji(ch)) for ch in v)):
+        raise ValueError("a name has Latin letters, digits and emojis and ' -_.,()#+&!|/—–' only (no quotes, backslashes or colons), starts with a letter, a digit or an emoji, does not end in a dot")
     return v
 
 
