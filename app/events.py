@@ -81,7 +81,7 @@ class RunIn(BaseModel):
 
 
 def _out(e: Event) -> EventOut:
-    return EventOut(id=e.id, title=e.title, notes=e.notes, session=SessionIn(**e.data), is_default=e.is_default,
+    return EventOut(id=e.id, title=e.title, notes=e.notes, session=SessionIn.model_validate(e.data, context={"stored": True}), is_default=e.is_default,
                     derived=e.derived, league_id=e.league_id, count_only_league_id=e.count_only_league_id,
                     updated_at=e.updated_at, **({"cuts_rule": e.data["cuts_rule"]} if "cuts_rule" in e.data else {}), **({"drs_rule": e.data["drs_rule"]} if e.data.get("drs_rule") else {}))
 

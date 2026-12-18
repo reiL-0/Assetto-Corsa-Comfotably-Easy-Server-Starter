@@ -10,7 +10,7 @@ import unicodedata
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator, ValidationInfo
 
 from app.live.nascar import MAX_SHARE, MAX_SHARES, MAX_TOTAL
 from app.rulebook import CutRule, DrsRule, Rulebook
@@ -36,6 +36,15 @@ def _label(v: str) -> str:
               or any(not ((ch.isalnum() and ord(ch) < 0x250) or ch in LABEL_SYMBOLS) for ch in v)):
         raise ValueError("a name has Latin letters, digits and ' -_.,()#+&!|' only (no quotes, slashes or colons), starts with a letter or a digit, does not end in a dot")
     return v
+
+
+def _label_field(v: str, info: ValidationInfo) -> str:
+    """`_label` for what comes IN. What is already saved (context {"stored": True}) is read as it was saved: a name from before the rule must not make a whole list answer 500. Control characters stay out."""
+    if (info.context or {}).get("stored"):
+        if any(ord(ch) < 32 for ch in v):
+            raise ValueError("a name has no control characters")
+        return v
+    return _label(v)
 
 
 def _segment(v: str) -> str:
@@ -70,7 +79,7 @@ class ServerIn(BaseModel):
     config: dict[str, dict[str, Scalar]] = {}
     entry_list: list[dict[str, Scalar]] = []
 
-    _name = field_validator("name")(_label)
+    _name = field_validator("name")(_label_field)
 
     @model_validator(mode="after")
     def _texts(self):
@@ -216,7 +225,7 @@ class EntryIn(BaseModel):
 
     _setup = field_validator("fixed_setup")(_setup_name)
     _skin = field_validator("skin")(_folder_name)
-    _driver = field_validator("driver_name", "team")(_label)
+    _driver = field_validator("driver_name", "team")(_label_field)
     _model = field_validator("model")(_segment)
 
 
@@ -233,7 +242,7 @@ class SequenceStep(BaseModel):
 
     kind: Literal["practice", "qualify", "race"]
     name: str = Field(min_length=1, max_length=40)
-    _label_name1 = field_validator("name")(_label)
+    _label_name1 = field_validator("name")(_label_field)
     time_min: int = Field(default=0, ge=0, le=1440)   # minutes; a race by laps has 0
     laps: int = Field(default=0, ge=0, le=999)        # a race by laps; practice and qualify have 0
     wait_s: int = Field(default=0, ge=0, le=600)      # the wait before the session starts (any kind: acServer counts it from the moment the session begins)
@@ -266,7 +275,7 @@ class ClassIn(BaseModel):
     """A racing class of a multi-class race (endurance): the car models in it and its Balance of Performance. The LIST order is the speed order (the fastest class first)."""
 
     name: str = Field(min_length=1, max_length=12)
-    _label_name2 = field_validator("name")(_label)
+    _label_name2 = field_validator("name")(_label_field)
     models: list[str] = Field(min_length=1, max_length=20)
     ballast: int = Field(default=0, ge=0, le=10000)   # kg for every slot of these models whose own ballast is 0 (it wins over the session's general ballast)
     restrictor: int = Field(default=0, ge=0, le=100)  # %, same rule
@@ -290,7 +299,7 @@ class SessionIn(BaseModel):
     cuts_rule: CutRule | None = None
     drs_rule: DrsRule | None = None   # a manual session's DRS rules (app/live/drs.py); an event of a league uses the rulebook's
     name: str = Field(min_length=1, max_length=80)
-    _label_name3 = field_validator("name")(_label)
+    _label_name3 = field_validator("name")(_label_field)
     password: str = ""  # join password; "" = open
     admin_password: str | None = None  # None = keep the current one
     track: str
@@ -525,7 +534,7 @@ class GridIn(BaseModel):
 class SetSessionIn(BaseModel):
     index: int = Field(ge=0, le=11)   # the 12 slots of the grown acServer (app/sessionpatch.py MAX_SESSIONS); the server itself answers «out of bounds» past its real length
     name: str = Field(min_length=1, max_length=40)
-    _label_name4 = field_validator("name")(_label)
+    _label_name4 = field_validator("name")(_label_field)
     session_type: int = Field(ge=1, le=3)
     laps: int = Field(default=0, ge=0, le=999)
     time_min: int = Field(default=0, ge=0, le=1440)
