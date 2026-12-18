@@ -362,6 +362,7 @@ class SessionIn(BaseModel):
     variant: str = Field(default="", max_length=32)   # which variant folder («oval», «road»...) every car FAMILY of this session runs (app/carfamilies.py); one for the whole session. Ignored by cars that are not families
     category: str = Field(default="", max_length=64)  # applied event category for neutralization
     rulebook_revision: str | None = None  # SHA-256 of the applied document
+    left_out: list[Annotated[str, Field(pattern=r"^\d{17}$")]] = Field(default_factory=list, max_length=200)   # a league session: Steam IDs of the roster taken out of THIS race only (they stay in the league)
     hot_league_id: int | None = None   # a league session loaded by hand, not scheduled (app/hotleague.py)
     hot_practice: bool = False          # ...its results are listed in the league without points, and the entry list stays open
     rulebook_league_id: int | None = None

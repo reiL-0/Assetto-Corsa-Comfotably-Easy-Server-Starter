@@ -378,3 +378,15 @@ def test_an_endurance_event_shares_cars_by_team_and_pools_its_spectators():
     assert [(e.team, e.spectator, sorted(e.guid.split(";"))) for e in got] == [
         ("Rojo", False, sorted([A, B])), ("Azul", False, ["76561198000000021"]), ("", True, ["76561198000000098", "76561198000000099"])]   # (the roster comes by name)
     assert len(before) == 5   # the same roster without the switches: one slot per driver, as it always was
+
+
+def test_a_driver_left_out_of_one_race_is_not_on_its_list_and_stays_in_the_league():
+    lid = _league()["id"]
+    _member(lid, A, car="bmw"); _member(lid, B, car="bmw")
+    p = api.post(f"{V}/championships/{lid}/preview-entries", json={"cars": ["bmw"], "left_out": [A]}).json()
+    assert [e["guid"] for e in p["entries"]] == [B] and [(x["guid"], x["reason"]) for x in p["excluded"]] == [(A, "removed")]
+    with Session(engine) as s:
+        ev = Event(title="R1", league_id=lid, data={"name": "r1", "track": "spa", "cars": ["bmw"], "left_out": [A]})
+        s.add(ev); s.commit()
+        assert [e.guid for e in session_for(s, ev, time.time(), notify=False).entries] == [B]
+    assert len(api.get(f"{V}/championships/{lid}/members").json()) == 2   # nobody was taken off the roster
