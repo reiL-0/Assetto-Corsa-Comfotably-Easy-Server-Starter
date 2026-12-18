@@ -33,3 +33,12 @@ def test_a_cleaned_name_is_no_unix_mac_or_windows_path():
         v = _person(raw)
         assert not v.startswith(("/", ".", "-", "~")) and ".." not in v and not set(v) & set("\x00\\:;$`~*?<>|\n" if "|" not in raw else "\x00\\:"), (raw, v)
     assert (_person("con.txt"), _person("NUL"), _person("/etc/passwd")) == ("", "", "etc/passwd")
+
+
+def test_a_folder_with_a_space_inside_is_a_real_folder():
+    """vir/«full course» exists: refusing it on read answered the whole events list with 500."""
+    from app.schemas.servers import _segment
+    assert _segment("full course") == "full course"
+    for bad in [" full", "full ", "a/b", "a..b", ".. x", "x\ny", "a\\b"]:
+        with pytest.raises(ValueError):
+            _segment(bad)

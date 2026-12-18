@@ -24,7 +24,7 @@ MAX_SLOTS = 50
 LABEL_SYMBOLS = frozenset(" -_.,()#+&!|/—–")   # what a NAME may hold besides letters and digits: no quotes, backslashes, «:», <>?*%;$ or backticks («|», «/», dashes and emojis are let in: leagues write them in names, owner 2026-12-17; no name is used as a file path)
 WIN_RESERVED = frozenset(("CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))))   # device names Windows will not take as a file or folder, with any extension
 KEY = re.compile(r"^[A-Za-z0-9_]{1,64}$")   # a section or key of the INI files
-SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")   # one folder name (a track, its layout, a car): no slash, no «..», no spaces
+SEGMENT = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_. -]{0,78}[A-Za-z0-9_.-])?\Z")   # one folder name (a track, its layout, a car): no slash, no «..»; spaces only inside (vir/«full course»)
 
 
 def _emoji(ch: str) -> bool:
