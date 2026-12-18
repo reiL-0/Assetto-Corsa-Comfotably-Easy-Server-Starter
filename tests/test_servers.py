@@ -105,7 +105,7 @@ def test_names_and_config_text_that_could_break_a_path_or_an_ini_are_refused():
     import pytest
     from pydantic import ValidationError
     from app.schemas.servers import EntryIn, ServerIn
-    for bad in ("'Mi carrera", "a/b", "a\\b", "x\nNAME=hack", "a;b", "`cmd`", "$(x)", ".hidden", 'q"q', "a<b>"):
+    for bad in ("'Mi carrera", "/a", "a/../b", "a\\b", "x\nNAME=hack", "a;b", "`cmd`", "$(x)", ".hidden", 'q"q', "a<b>"):
         with pytest.raises(ValidationError):
             ServerIn(name=bad)
     with pytest.raises(ValidationError):
@@ -124,5 +124,5 @@ def test_names_and_config_text_that_could_break_a_path_or_an_ini_are_refused():
     with pytest.raises(ValidationError):
         ServerIn(name="ok", config={"SERVER": {"A=B;x": "1"}})
     ServerIn(name="ok", config={"SERVER": {"TRACK": "csp/3898/../imola", "CARS": "a;b_c", "NAME": "Ok 1"}})   # what the manager itself stores is accepted
-    for good in ("Carrera 1", "OPR GP #3 (Imola) - R1", "Ñandú Racing", "Race_2.0, test!"):
+    for good in ("Carrera 1", "OPR GP #3 (Imola) - R1", "Ñandú Racing", "Race_2.0, test!", "a/b", "GT4 | REDUX — 🏁"):
         ServerIn(name=good)
