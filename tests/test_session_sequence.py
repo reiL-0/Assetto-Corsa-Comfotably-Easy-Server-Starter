@@ -338,7 +338,9 @@ def test_the_original_waits_come_from_the_config_with_acservers_own_defaults():
 def test_the_real_acserver_takes_the_waits_and_refuses_what_is_not_plausible(tmp_path):
     srv = spawn_acserver(sim_copy(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(3)
+        until = time.monotonic() + 20   # (acServer fills these once it has read its config: reading (0, 0) means «not yet», slower on a busy machine)
+        while sessionpatch.read_waits(srv.pid) == (0, 0) and time.monotonic() < until:
+            time.sleep(0.2)
         assert sessionpatch.read_waits(srv.pid) == (60_000, 30_000)   # RACE_OVER_TIME=60 and RESULT_SCREEN_TIME=30 of the sim's config, in ms
         sessionpatch.write_waits(srv.pid, 90_000, 5_000)
         assert sessionpatch.read_waits(srv.pid) == (90_000, 5_000)
