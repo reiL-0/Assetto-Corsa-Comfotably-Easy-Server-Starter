@@ -82,6 +82,7 @@ class PreviewEntriesIn(BaseModel):
     spectator_slots: int = Field(default=0, ge=0, le=20)
     endurance_off: bool = False
     car_setups: dict[str, str] = Field(default_factory=dict)
+    left_out: list[str] = Field(default_factory=list, max_length=200)
 
     @field_validator("car_setups")
     @classmethod
@@ -104,7 +105,7 @@ class PreviewEntryOut(BaseModel):
 class ExcludedMemberOut(BaseModel):
     guid: str
     name: str
-    reason: Literal["suspended", "practice"]
+    reason: Literal["suspended", "practice", "removed"]
     laps: int
     needed: int
 
@@ -207,7 +208,7 @@ async def preview_entries(championship_id: int, body: PreviewEntriesIn) -> Previ
             plan = roster_entries(
                 sess, c, time.time(), body.cars,
                 team_cars=body.team_cars, spectator_slots=body.spectator_slots,
-                endurance_off=body.endurance_off, car_setups=body.car_setups,
+                endurance_off=body.endurance_off, car_setups=body.car_setups, left_out=body.left_out,
             )
             return PreviewEntriesOut(
                 entries=[PreviewEntryOut(model=e.model, driver_name=e.driver_name, team=e.team, guid=e.guid, skin=e.skin, fixed_setup=e.fixed_setup, spectator=e.spectator) for e in plan.entries],
@@ -228,20 +229,24 @@ def roster_entries(
     spectator_slots: int = 0,
     endurance_off: bool = False,
     car_setups: dict[str, str] | None = None,
+    left_out: list[str] = (),
 ) -> RosterPlan:
     """Compute the locked entry list, the excluded drivers and any start-blocking error for league `c` at `at` (read-only: no writes, no HTTPException, no Discord alerts)."""
-    ok, out, suspended = [], [], []
+    ok, out, suspended, removed = [], [], [], []
     out_of_races = {x.guid: x for x in active_suspensions(sess, c.id, ("ban", "time", "races"), at)}
     for m in sess.exec(select(LeagueMember).where(LeagueMember.championship_id == c.id).order_by(LeagueMember.name)).all():
         st = _status(sess, c, m, at)
         if m.guid in out_of_races and not m.non_racing:
             suspended.append(st)
+        elif m.guid in left_out:
+            removed.append(st)
         else:
             (ok if st.eligible else out).append(st)
     needed = c.practice_laps if c.practice_required else 0
     excluded = [
         *(ExcludedMemberOut(guid=m.guid, name=m.name, reason="suspended", laps=m.laps, needed=needed) for m in suspended),
         *(ExcludedMemberOut(guid=m.guid, name=m.name, reason="practice", laps=m.laps, needed=needed) for m in out),
+        *(ExcludedMemberOut(guid=m.guid, name=m.name, reason="removed", laps=m.laps, needed=needed) for m in removed),
     ]
     if c.archived_at:
         return RosterPlan([], excluded, f"league {c.name!r} is archived: its events can no longer run", 409)
@@ -290,7 +295,7 @@ def session_for(sess: Session, ev: Event, at: float, *, notify: bool = True) -> 
     plan = roster_entries(
         sess, c, at, cars,
         team_cars=s.team_cars, spectator_slots=s.spectator_slots,
-        endurance_off=s.endurance_off, car_setups=s.car_setups,
+        endurance_off=s.endurance_off, car_setups=s.car_setups, left_out=s.left_out,
     )
     if plan.error:
         raise HTTPException(plan.error_status or 409, plan.error)
