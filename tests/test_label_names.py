@@ -24,3 +24,12 @@ def test_a_driver_or_team_name_is_cleaned_never_refused():
         assert EntryIn(model="m", driver_name=clean).driver_name == clean, "cleaning twice changes nothing"
     s = ServerIn(name="ok", entry_list=[{"DRIVERNAME": "Leo's", "TEAM": "a\nb"}], config={"SERVER": {"NAME": "ok"}})
     assert s.entry_list[0] == {"DRIVERNAME": "Leo’s", "TEAM": "a b"}
+
+
+def test_a_cleaned_name_is_no_unix_mac_or_windows_path():
+    """Nothing starts a path, a hidden or «._» file, a home shortcut or a command option, and nothing climbs a folder. («/» inside a name stays: names are never used as paths.)"""
+    from app.schemas.servers import _person
+    for raw in [".", "..", "../../etc/passwd", "/etc/passwd", "-rf /", "~/.ssh/id", ".bashrc", "._x", ".DS_Store", "a/../../b", "$(reboot)", "`id`", "a;b", "a\x00b", "con.txt", "NUL"]:
+        v = _person(raw)
+        assert not v.startswith(("/", ".", "-", "~")) and ".." not in v and not set(v) & set("\x00\\:;$`~*?<>|\n" if "|" not in raw else "\x00\\:"), (raw, v)
+    assert (_person("con.txt"), _person("NUL"), _person("/etc/passwd")) == ("", "", "etc/passwd")
