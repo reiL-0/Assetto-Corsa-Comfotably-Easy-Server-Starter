@@ -30,7 +30,7 @@ from typing import Literal, NamedTuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, func, select
 
-from app import content, discord, endurance, metrics
+from app import carfamilies, content, discord, endurance, metrics
 from app.db import SessionDep
 from app.config import settings
 from app.auth import CurrentUser
@@ -172,6 +172,7 @@ def add_member(championship_id: int, body: MemberIn, sess: SessionDep) -> Member
     for k in ("team", "car"):   # same for these two: a write that does not name them (the Grid roster feed sends name and team only) leaves them as they are
         if old and k not in body.model_fields_set:
             fields[k] = getattr(old, k)
+    fields["car"] = next((fid for fid, f in carfamilies.load().items() if fields["car"] in f["variants"].values()), fields["car"])   # (a roster keeps the family, not one variant's folder)
     if fields["number"] and not fields["non_racing"] and (old is None or old.number != fields["number"]):   # a number is one car's on the board ("07" and "7" are the same number); the one already saved may stay, and a car that does not race holds none
         taken = sess.exec(select(LeagueMember).where(LeagueMember.championship_id == championship_id, LeagueMember.guid != body.guid, LeagueMember.non_racing == False, LeagueMember.number != "")).all()  # noqa: E712
         same = lambda n: n.lstrip("0") or "0"   # (text compare: whatever an old row holds cannot raise)
@@ -252,11 +253,17 @@ def roster_entries(
         return RosterPlan([], excluded, "a league event needs cars", 422)
     ok.sort(key=lambda m: (m.non_racing and m.in_pits, not m.non_racing))   # (the entry list is the grid when there is no qualifying: the pace car goes in front, the casters at the back (they sit in the pits, no gap at the front), not wherever their name falls; stable, so the rest keep their order)
     event_setups = car_setups or {}
+    kin: dict[str, list[str]] = {}   # family id or variant folder -> the family id and all its folders
+    for fid, f in carfamilies.load().items():
+        group = [fid, *f["variants"].values()]
+        for car in group:
+            kin.setdefault(car, []).extend(group)   # (a folder in two families keeps both, the first one first)
     entries = []
     for m in ok:   # the driver's own setup, else the league's rule for the car, else the event's
-        model = m.car if m.car in cars else cars[0]
-        setup = m.fixed_setup or (c.car_setups or {}).get(model) or event_setups.get(model, "")
-        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if model == m.car else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
+        own = next((car for car in (m.car, *kin.get(m.car, ())) if car in cars), None)   # (the member's car, or the one of the same family this event runs)
+        model = own or cars[0]
+        setup = m.fixed_setup or next((s[car] for s in (c.car_setups or {}, event_setups) for car in (model, *kin.get(model, ())) if s.get(car)), "")
+        entries.append(EntryIn(model=model, driver_name=m.name, team=m.team, guid=m.guid, skin=m.skin if own else "", fixed_setup=setup, spectator=m.non_racing and m.in_pits))   # a skin belongs to the driver's own car
     entries = endurance.share_cars(entries, team_cars and not endurance_off, 0 if endurance_off else spectator_slots)
     if len(entries) > 50:
         return RosterPlan([], excluded, f"league {c.name!r}: {len(entries)} slots; a server takes 50", 409)
